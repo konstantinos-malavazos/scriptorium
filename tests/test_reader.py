@@ -5,10 +5,11 @@ import pytest
 from core.brief import Position
 from core.cut import build_cut, cut_dir, parse_position
 from core.extract import run
-from core.reader import (READER_FILE, Match, bare_section, find_scenes, first_sentence, fresh_cut, limit_order,
-                         move_to, relation, saved_position, section_edge)
-from core.split import load_approved
-from tests.index_fixture import StubWorker, fixture_split, hive_approved, write_split
+from core.reader import (READER_FILE, Match, bare_section, best_sentence, find_scenes, first_sentence, fresh_cut,
+                         limit_order, move_to, relation, saved_position, section_edge)
+from core.reader import _quotes_opening, _stem
+from core.split import _unit_words, load_approved
+from tests.index_fixture import StubWorker, _story, fixture_split, hive_approved, valid_reply, write_split
 
 BOOK = "fx"
 INSTRUCTIONS = "# Worker instructions\n\nReply with one JSON object."
@@ -191,9 +192,9 @@ def test_first_sentence(paragraphs, sentence):
     assert first_sentence(paragraphs) == sentence
 
 
-def test_first_sentence_is_capped_at_40_words():
+def test_first_sentence_is_capped_at_20_words():
     out = first_sentence([" ".join(f"w{i}" for i in range(60)) + "."])
-    assert out == " ".join(f"w{i}" for i in range(40)) + "…"
+    assert out == " ".join(f"w{i}" for i in range(20)) + "…"
 
 
 def test_find_scenes_returns_at_most_three_with_ties_to_the_earlier_scene(data):
@@ -230,3 +231,152 @@ def test_find_scenes_returns_no_summary(data):
 def test_find_scenes_refuses_a_bad_range(data):
     with pytest.raises(ValueError, match="bad search range"):
         find_scenes(data, BOOK, "Rook", 2, 1)
+
+
+# --- finding a scene the reader describes in their own words ---
+
+LONG_SENTENCE = ("Then the long fuse ran out, and the blast tore through the gallery where Zetty Calloway had stood "
+                 "arguing for the motion until the very last moment of the count.")
+
+# (section, scene) -> the indexed summary and events the worker gives it, and a new character.
+DESCRIBED = {
+    ("ch 2", 1): ("A bomb under the assembly hall kills Zetty Calloway during the vote.",
+                  ["The bomb detonates during the vote"], "Zetty Calloway"),
+    ("ch 2", 2): ("Corvin Ashby hides a bomb in a crate of brambleglass lenses.",
+                  ["Corvin Ashby hides the bomb"], None),
+    ("ch 3", 2): ("The harbourmaster tells the crowd that nobody leaves the island tonight.",
+                  ["The harbourmaster closes the island"], None),
+    ("ch 3", 3): ("Ilse Marrow counts the votes in the assembly rooms with the clerks.",
+                  ["Ilse Marrow counts the votes"], None),
+}
+
+
+def described_split() -> dict:
+    split = fixture_split()
+    split["units"] = [split["units"][0],
+                      _story(1, [{"role": "title", "text": "Chapter 1"}], [
+                          ["Tamsin Rook rowed the ferry across the grey estuary at first light.",
+                           "Mist hung over the water."],
+                          ["“Nobody leaves the island tonight,” said the harbourmaster to the crowd.",
+                           "Tamsin Rook stayed by the boats."],
+                      ]),
+                      _story(2, [{"role": "title", "text": "Chapter 2"}], [
+                          ["The assembly hall filled before the vote.", LONG_SENTENCE],
+                          ["Corvin Ashby packed his lenses into a crate."],
+                      ]),
+                      _story(3, [{"role": "title", "text": "Chapter 3"}], [
+                          ["Ilse Marrow mended nets on the thornwick quay."],
+                          ["Rain fell on the thornwick roofs."],
+                          ["Ilse Marrow sat with the clerks until dawn."],
+                      ])]
+    split["source_words"] = sum(_unit_words(u) for u in split["units"])
+    return split
+
+
+def described_worker(step) -> str:
+    reply = valid_reply(step)
+    for scene in reply["scenes"]:
+        if (reply["section"], scene["scene"]) in DESCRIBED:
+            summary, events, new = DESCRIBED[(reply["section"], scene["scene"])]
+            scene["summary"], scene["events"] = summary, events
+            if new:
+                scene["characters"].append({"name": new, "line": "dies in the blast", "new": True})
+    return json.dumps(reply, ensure_ascii=False)
+
+
+@pytest.fixture
+def described(tmp_path):
+    write_split(tmp_path, BOOK, described_split())
+    run(tmp_path, BOOK, INSTRUCTIONS, described_worker)
+    return tmp_path
+
+
+def found(data, description, lo=1, hi=3):
+    return [(m.label, m.scene) for m in find_scenes(data, BOOK, description, lo, hi)]
+
+
+def test_find_matches_other_forms_of_a_word(described):
+    assert found(described, "killed") == [("ch 2", 1)]
+    assert found(described, "a bomb detonated and killed Zeta") == [("ch 2", 1)]
+
+
+@pytest.mark.parametrize("name", ["Zetty", "zeta", "Zet"])
+def test_find_matches_a_name_typed_short_or_a_letter_off(described, name):
+    assert found(described, name, 2, 2) == [("ch 2", 1)]
+
+
+def test_find_matches_a_word_start_only_against_names(described):
+    assert found(described, "bom") == []
+
+
+@pytest.mark.parametrize("description", [
+    "“Nobody leaves the island tonight,” said the harbourmaster to the crowd.",
+    '"nobody leaves the island tonight," said the harbourmaster to the crowd',
+    'it starts "NOBODY LEAVES THE ISLAND TONIGHT," SAID',
+    "Nobody leaves this island tonight, said the harbourmaster to the crowd",
+])
+def test_find_returns_a_quoted_opening_alone(described, description):
+    assert find_scenes(described, BOOK, description, 1, 3) == [
+        Match("ch 1", 2, "“Nobody leaves the island tonight,” said the harbourmaster to the crowd.")]
+
+
+def test_find_takes_a_short_fragment_as_words_not_a_quote(described):
+    assert found(described, "nobody leaves the island tonight") == [("ch 1", 2), ("ch 3", 2)]
+
+
+def test_find_drops_a_match_under_half_the_best(described):
+    assert found(described, "a bomb killed Zetty at the vote in the assembly hall") == [("ch 2", 1)]
+    assert found(described, "the bomb at the vote in the assembly") == [("ch 2", 1), ("ch 3", 3)]
+
+
+def test_find_drops_one_word_hits_unless_the_best_is_one(described):
+    assert found(described, "bomb vote") == [("ch 2", 1)]
+    assert found(described, "bomb") == [("ch 2", 1), ("ch 2", 2)]
+
+
+def test_find_ignores_the_words_that_say_where_the_reader_is(described):
+    assert found(described, "chapter 2, part 2, the scene with the bomb") == [("ch 2", 1), ("ch 2", 2)]
+
+
+def test_find_shows_the_best_matching_sentence_cut_round_its_hits(described):
+    assert find_scenes(described, BOOK, "the motion and the count when Zeta was killed", 1, 3) == [
+        Match("ch 2", 1, "…through the gallery where Zetty Calloway had stood arguing for the motion until the very "
+                         "last moment of the count.")]
+
+
+def test_best_sentence_takes_the_most_hits_and_the_earlier_on_ties():
+    paragraphs = ["A quiet start.", "The vote came late. The bomb went off during the vote. The bomb was small."]
+    assert best_sentence(paragraphs, {"bomb", "vot"}, set()) == "The bomb went off during the vote."
+    assert best_sentence(paragraphs, {"bomb"}, set()) == "The bomb went off during the vote."
+
+
+def test_best_sentence_matches_a_name_typed_short():
+    assert best_sentence(["A quiet start.", "Zetty Calloway stood up."], {"zet"}, {"zetty", "calloway"}) == (
+        "Zetty Calloway stood up.")
+
+
+def test_best_sentence_falls_back_to_the_opening():
+    assert best_sentence(["A quiet start. More.", "Zetty stood up."], {"bomb"}, set()) == "A quiet start."
+
+
+def test_best_sentence_cuts_a_long_sentence_on_both_sides():
+    words = [f"w{i}" for i in range(40)]
+    words[25] = "bomb"
+    assert best_sentence([" ".join(words) + "."], {"bomb"}, set()) == "…" + " ".join(words[6:26]) + "…"
+
+
+def test_an_opening_scattered_through_a_long_description_is_not_quoted():
+    assert not _quotes_opening("he turned around when the bomb went off and decided to go home", ["He turned to go."])
+    assert _quotes_opening("he then turned to go", ["He turned to go."])
+    opening = ["He turned slowly toward the door and walked out into the cold night."]
+    assert _quotes_opening("he turned slowly toward the door and walked out into the cold evening", opening)
+    assert _quotes_opening("he turned slowly toward the old door and walked out into the cold night", opening)
+
+
+def test_a_doubled_final_l_s_or_z_is_not_undoubled():
+    assert _stem("killed") == _stem("kills") == _stem("kill") == "kill"
+    assert _stem("buzzed") == _stem("buzz")
+
+
+def test_no_s_is_stripped_after_another_s():
+    assert _stem("glass") == _stem("glasses") == "glass"
