@@ -25,7 +25,7 @@ from typing import NoReturn
 from bot import openclaw
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE, book_thread, read_threads
 from core.brief import Position, build_recap, render_recap
-from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut
+from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut, scheme_line
 from core.extract import read_outputs
 from core.reader import (bare_section, find_scenes, fresh_cut, limit_order, move_to, relation, saved_position,
                          section_edge)
@@ -137,6 +137,11 @@ def _recap(args: argparse.Namespace, data_dir: Path, book: str) -> int:
     return 0
 
 
+def _scheme(args: argparse.Namespace, data_dir: Path, book: str) -> int:
+    print(scheme_line(load_approved(data_dir, book)))
+    return 0
+
+
 def _hedges(answer: str) -> list[str]:
     """An error for each of HEDGES in the answer after its first line, unless that is exactly FALLBACK."""
     body = answer.strip().partition("\n")[2].strip()
@@ -224,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     p_read.add_argument("--section", help="a section the question names, read whole")
     p_read.set_defaults(run=_read)
     sub.add_parser("recap", parents=[common], help="the material for a recap at the saved position").set_defaults(run=_recap)
+    sub.add_parser("scheme", parents=[common], help="how this book names its sections").set_defaults(run=_scheme)
     sub.add_parser("check", parents=[common], help="check an answer on stdin").set_defaults(run=_check)
     try:
         args = parser.parse_args(argv)
@@ -251,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     except (SplitNotApproved, json.JSONDecodeError, UnicodeDecodeError) as e:
         return _broken(args.command, e)
     except ValueError as e:
-        # Only core's own refusals (an unknown section, a bad scene) are worded for the reader.
+        # Only core's own refusals (a section it cannot place, a bad scene) are worded for the reader.
         print(e)
         return 3
     except Exception as e:

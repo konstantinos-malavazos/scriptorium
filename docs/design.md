@@ -165,9 +165,12 @@ Decided in [#4](https://github.com/konstantinos-malavazos/scriptorium/issues/4).
 - **A position is a section plus a scene,** in the book's own labels.
 - **Only the reader moves it,** forward or back. Re-reading shrinks the cut. Mentioning a
   place never moves it: a place past the position gets "that's past where you are, move
-  there?", and nothing is searched until the reader says yes. An unknown label gets asked
-  for again, as the book prints it, with an example; never the list of sections, which
-  would rebuild the contents page the split drops.
+  there?", and nothing is searched until the reader says yes. A section may be named by its
+  label or by its printed heading (number, title or subtitle). One the bot cannot place, or
+  one that fits two sections, gets asked for again with the first label of the book's main
+  scheme as the example; never the list of sections, which would rebuild the contents page
+  the split drops. The bot may explain in one line how the book names its sections, never
+  the list.
 - **A bare section makes the bot ask where in it.** For "I'm at ch 6", it asks: just
   started, finished, or describe the last scene. It answers nothing from ch 6 until the
   reader says.
@@ -186,7 +189,8 @@ Decided in [#4](https://github.com/konstantinos-malavazos/scriptorium/issues/4).
 - **The thread works through one script,** `bot.discuss`: `set` (move the position, or ask
   where in a bare section), `where`, `place` (is a named section behind the reader?),
   `find` (the bounded scene search), `read` (the parts of the cut a question needs),
-  `recap` (the recap material at the saved position) and `check` (the code check on an
+  `recap` (the recap material at the saved position), `scheme` (how the book names its
+  sections, in one line) and `check` (the code check on an
   answer). Each finds the book from the thread.
 - **Every answer opens with the position:** `Up to ch 6 · scene 3:`.
 

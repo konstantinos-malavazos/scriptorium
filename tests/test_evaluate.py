@@ -148,7 +148,7 @@ def test_quotes_match_across_curly_quotes_line_breaks_headings_and_chapter_0(app
     (("ch 1 · scene 1", "crossed the quillfeather bridge", ["ch 1", "ch 2"]), "'ch 2' is past the position"),
     (("ch 1 · scene 1", "crossed the quillfeather bridge", ["chapter one"]), "'chapter one' is not a section label"),
     (("ch 1", "crossed the quillfeather bridge", ["ch 1"]), '"position": which scene?'),
-    (("ch 9 · scene 1", "crossed the quillfeather bridge", ["ch 1"]), '"position": unknown section'),
+    (("ch 9 · scene 1", "crossed the quillfeather bridge", ["ch 1"]), '"position": I can\'t find that section'),
 ])
 def test_question_checks_reject(approved, where, needle):
     errors = check_question(approved, q("x", "who", where))

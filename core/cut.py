@@ -40,6 +40,9 @@ _POSITION = (
     re.compile(r"(?P<label>.+?)\s+scene\s+(?P<scene>\d+)"),
     re.compile(r"(?P<label>.+?)/(?P<scene>\d+)"),
 )
+_NUMBERED_LABEL = re.compile(r"(ch |§)(\d+)")
+_NUMBER_FORM = re.compile(r"(?:(chapter|ch\.?)|(section|§))?\s*(\d+)")
+_EDGE_PUNCTUATION = ".,:;!?\"'“”‘’"
 _CITATION = re.compile(r"\[([^\[\]]*)\]")
 _WORD = re.compile(r"[^\W_]+")
 _STOPWORDS = frozenset("""
@@ -73,29 +76,134 @@ def _example(label: str) -> str:
     return f'give it as "{label} · scene <k>"'
 
 
-def parse_position(approved: dict, text: str) -> Position:
-    """Position from `<label> · scene <k>`, `<label> · <k>`, `<label> scene <k>` or `<label>/<k>`.
+def _normal(text: str) -> str:
+    """`text` casefolded and single-spaced, each word stripped of edge punctuation."""
+    words = (w.strip(_EDGE_PUNCTUATION) for w in text.casefold().split())
+    return " ".join(w for w in words if w)
 
-    The label must equal a story section's label exactly and k must be one of its scenes.
+
+def _scheme(label: str) -> tuple[str, int | None]:
+    """A story label's naming scheme ("ch", "§" or "titled") and its number when numbered."""
+    m = _NUMBERED_LABEL.fullmatch(label)
+    return (m[1].strip(), int(m[2])) if m else ("titled", None)
+
+
+def _schemes(approved: dict) -> dict[str, list[Slot]]:
+    """Story slots by scheme, main scheme first: most sections; ties go to a numbered scheme,
+    then to the scheme that starts earlier."""
+    groups: dict[str, list[Slot]] = {}
+    for slot in _story(approved):
+        groups.setdefault(_scheme(slot.section)[0], []).append(slot)
+    return dict(sorted(groups.items(), key=lambda g: (-len(g[1]), g[0] == "titled", g[1][0].order)))
+
+
+def main_scheme_first(approved: dict) -> str:
+    """The first label of the book's main scheme: the example every refusal gives."""
+    return next(iter(_schemes(approved).values()))[0].section
+
+
+def scheme_line(approved: dict) -> str:
+    """One reader-facing line on how the book names its sections. It names the first label of
+    each numbered scheme and never a title, except in a book with titles only, where the
+    example has to be one."""
+    groups = _schemes(approved)
+    parts = []
+    for name, group in groups.items():
+        if name == "titled":
+            parts.append(f"{'the other ' if parts else ''}sections go by the title the book prints")
+        else:
+            noun = "chapters" if name == "ch" else "sections"
+            parts.append(f"{noun} go by number, like {group[0].section}")
+    head = "; ".join(parts)
+    head = head[:1].upper() + head[1:]
+    example = f"{main_scheme_first(approved)} · scene 1"
+    if list(groups) == ["titled"]:
+        return f"{head}; add the scene too, like {example}."
+    return f"{head}. Add the scene too, like {example}."
+
+
+def _ask_again(approved: dict) -> str:
+    return f"Name it the way the book heads it, like {main_scheme_first(approved)} · scene 1."
+
+
+def miss_line(approved: dict) -> str:
+    return f"I can't find that section. {_ask_again(approved)}"
+
+
+def ambiguous_line(approved: dict) -> str:
+    return f"That could be more than one section. {_ask_again(approved)}"
+
+
+def _heading_keys(unit: dict) -> set[str]:
+    """The normalised names a story unit answers to: its label, its printed title and subtitle,
+    and either of the first two followed by the subtitle. Never an epigraph or its source."""
+    titles = [h["text"] for h in unit["heading"] if h["role"] == "title"]
+    subtitles = [h["text"] for h in unit["heading"] if h["role"] == "subtitle"]
+    names = {unit["label"], *titles, *subtitles}
+    names |= {f"{name} {sub}" for name in (unit["label"], *titles) for sub in subtitles}
+    return {_normal(name) for name in names}
+
+
+def _matches(approved: dict, text: str) -> list[Slot]:
+    """The story slots `text` names, from the first tier with a hit: the exact label, then a
+    number form (`chapter 4`, `ch4`, `§ 12`, `section 12`, a bare `4` in any numbered scheme),
+    then a printed heading. More than one slot means `text` is ambiguous."""
+    story = _story(approved)
+    text = text.strip()
+    exact = [s for s in story if s.section == text]
+    if exact:
+        return exact
+    normal = _normal(text)
+    m = _NUMBER_FORM.fullmatch(normal)
+    if m:
+        wanted = {"ch"} if m[1] else {"§"} if m[2] else {"ch", "§"}
+        found = [s for s in story if _scheme(s.section) in {(w, int(m[3])) for w in wanted}]
+        if found:
+            return found
+    keys = {u["order"]: _heading_keys(u) for u in approved["sections"]}
+    return [s for s in story if normal in keys[s.order]]
+
+
+def resolve_section(approved: dict, text: str) -> Slot:
+    """The one story section `text` names, by label or printed heading (see _matches).
+
+    Raises ValueError with miss_line when nothing matches and ambiguous_line when two
+    sections do; neither repeats the reader's text or lists a section.
+    """
+    found = _matches(approved, text)
+    if len(found) == 1:
+        return found[0]
+    raise ValueError(ambiguous_line(approved) if found else miss_line(approved))
+
+
+def parse_position(approved: dict, text: str) -> Position:
+    """Position from `<section> · scene <k>`, `<section> · <k>`, `<section> scene <k>` or
+    `<section>/<k>`, the section named as resolve_section takes it; k must be one of its scenes.
+
+    An exact label always means that section, so label forms resolve as they always have.
     Raises ValueError: "which scene?" for a bare section, a scene it does not have, or a
-    chapter-0 unit; "unknown section" otherwise, which never lists the sections.
+    chapter-0 unit; otherwise miss_line or ambiguous_line, which never list the sections.
     """
     text = text.strip()
-    story = {s.section: s for s in _story(approved)}
     named = [(m["label"].strip(), int(m["scene"])) for p in _POSITION if (m := p.fullmatch(text))]
+    ambiguous = False
     for label, k in named:
-        if label in story:
-            slot = story[label]
+        found = _matches(approved, label)
+        if len(found) == 1:
+            slot = found[0]
             if not 1 <= k <= len(slot.scenes):
-                raise ValueError(f"which scene? {label} has no scene {k}; {_example(label)}")
+                raise ValueError(f"which scene? {slot.section} has no scene {k}; {_example(slot.section)}")
             return Position(slot.order, k)
-    if text in story:
-        raise ValueError(f"which scene? {_example(text)}")
+        ambiguous = ambiguous or len(found) > 1
+    found = _matches(approved, text)
+    if len(found) == 1:
+        raise ValueError(f"which scene? {_example(found[0].section)}")
+    ambiguous = ambiguous or len(found) > 1
     label = named[0][0] if named else text
-    first = next(iter(story))
     if label in {*_chapter0_labels(approved), CHAPTER0_LABEL}:
-        raise ValueError(f"which scene? a position is a story section and a scene; {_example(first)}")
-    raise ValueError(f"unknown section {label!r}; use the label as the book prints it, {_example(first)}")
+        raise ValueError("which scene? a position is a story section and a scene; "
+                         f"{_example(main_scheme_first(approved))}")
+    raise ValueError(ambiguous_line(approved) if ambiguous else miss_line(approved))
 
 
 def _slot_at(approved: dict, upto: Position) -> Slot:
@@ -255,9 +363,13 @@ def read_cut(data_dir: str | os.PathLike[str], book: str, words: Iterable[str],
     timeline = _blocks((cut / "timeline.md").read_text(encoding="utf-8"))
     whole = {position["label"]}
     if section is not None:
-        section = section.strip()
+        asked = section.strip()
+        try:
+            section = resolve_section(load_approved(data_dir, book), asked).section
+        except ValueError:
+            section = asked  # a chapter-0 label, or a miss the check below refuses
         if not any(section == heading or section in heading.split(", ") for heading, _ in timeline):
-            raise ValueError(f"{section!r} is not in what you've read so far")
+            raise ValueError(f"{asked!r} is not in what you've read so far")
         whole.add(section)
 
     def is_whole(heading: str) -> bool:

@@ -6,12 +6,12 @@ import re
 import pytest
 
 from core.brief import Position
-from core.cut import (FALLBACK, MORE_NOTE, build_cut, check_answer, citations, cut_dir, main, parse_position,
-                      position_line, read_cut)
+from core.cut import (FALLBACK, MORE_NOTE, build_cut, check_answer, citations, cut_dir, main, main_scheme_first,
+                      parse_position, position_line, read_cut, resolve_section, scheme_line)
 from core.extract import run
 from core.reader import move_to
 from core.split import load_approved
-from tests.index_fixture import StubWorker, fixture_split, write_split
+from tests.index_fixture import StubWorker, dune_approved, fixture_split, hive_approved, write_split
 
 BOOK = "fx"
 INSTRUCTIONS = "# Worker instructions\n\nReply with one JSON object."
@@ -62,11 +62,124 @@ def test_a_position_without_a_real_story_scene_asks_which_scene(approved, text):
 
 
 def test_an_unknown_label_never_lists_the_sections(approved):
-    with pytest.raises(ValueError, match="unknown section 'ch 9'") as raised:
+    with pytest.raises(ValueError) as raised:
         parse_position(approved, "ch 9 · 1")
     message = str(raised.value)
-    assert "as the book prints it" in message and 'give it as "ch 1 · scene <k>"' in message
+    assert message == "I can't find that section. Name it the way the book heads it, like ch 1 · scene 1."
+    assert "ch 9" not in message and "'" not in message.replace("can't", "")
     assert "ch 2" not in message and "ch 3" not in message
+
+
+HIVE_FORMS = ["chapter 4", "Chapter 4", "CHAPTER 4", "ch4", "ch 4", "Ch. 4", "4", "bonds", "BONDS", "Bonds",
+              "Chapter 4 bonds", "CHAPTER 4: Bonds", "ch 4 bonds", "“Bonds”"]
+
+
+@pytest.mark.parametrize("text", HIVE_FORMS)
+def test_a_hive_section_resolves_by_number_or_printed_heading(text):
+    assert resolve_section(hive_approved(), text).section == "ch 4"
+
+
+@pytest.mark.parametrize("text, label", [
+    ("The Hive Opens", "The Hive Opens"), ("the hive opens", "The Hive Opens"), ("THE HIVE OPENS", "The Hive Opens"),
+    ("the swarm", "The Swarm")])
+def test_an_interlude_resolves_by_its_title_in_any_case(text, label):
+    assert resolve_section(hive_approved(), text).section == label
+
+
+@pytest.mark.parametrize("text, position", [
+    ("ch 4 · scene 1", Position(5, 1)), ("chapter 4 · 2", Position(5, 2)), ("Bonds · 2", Position(5, 2)),
+    ("bonds scene 1", Position(5, 1)), ("4/2", Position(5, 2)), ("the swarm · 1", Position(6, 1))])
+def test_a_position_takes_the_section_as_the_book_heads_it(text, position):
+    assert parse_position(hive_approved(), text) == position
+
+
+@pytest.mark.parametrize("text", ["chapter 4", "Bonds", "Chapter 4 bonds"])
+def test_a_bare_heading_asks_which_scene_by_label(text):
+    with pytest.raises(ValueError, match=r'^which scene\? give it as "ch 4 · scene <k>"$'):
+        parse_position(hive_approved(), text)
+
+
+@pytest.mark.parametrize("text", ["12", "§12", "§ 12", "section 12", "Section 12"])
+def test_a_section_sign_section_resolves_by_number(text):
+    assert resolve_section(dune_approved(), text).section == "§12"
+
+
+@pytest.mark.parametrize("text", ["The Preacher", "chapter 12", "ch 12", "13", "Saying number 12"])
+def test_an_epigraph_or_another_scheme_never_names_a_section_sign_section(text):
+    with pytest.raises(ValueError, match="^I can't find that section"):
+        resolve_section(dune_approved(), text)
+
+
+def test_an_exact_label_always_wins():
+    hive = hive_approved()
+    hive["sections"][5]["label"] = "§4"
+    assert resolve_section(hive, "§4").order == 6
+    assert resolve_section(hive, "chapter 4").order == 5
+
+
+def test_an_epigraph_is_never_a_heading_key():
+    assert resolve_section(hive_approved(), "arrival").section == "ch 1"
+
+
+@pytest.mark.parametrize("text, relabel", [("wax", False), ("Wax · 1", False), ("4", True), ("4 · 1", True)])
+def test_a_name_that_fits_two_sections_is_refused_without_listing_them(text, relabel):
+    hive = hive_approved()
+    if relabel:
+        hive["sections"][5]["label"] = "§4"
+    with pytest.raises(ValueError) as raised:
+        parse_position(hive, text)
+    assert str(raised.value) == ("That could be more than one section. "
+                                 "Name it the way the book heads it, like ch 1 · scene 1.")
+    with pytest.raises(ValueError, match="^That could be more than one section"):
+        resolve_section(hive, text.split(" · ")[0])
+
+
+def test_a_miss_gives_the_main_scheme_first_label_though_an_interlude_comes_first():
+    with pytest.raises(ValueError) as raised:
+        parse_position(hive_approved(), "chapter 9 · 1")
+    assert str(raised.value) == "I can't find that section. Name it the way the book heads it, like ch 1 · scene 1."
+    assert "Hive Opens" not in str(raised.value)
+    with pytest.raises(ValueError, match="like §1 · scene 1"):
+        parse_position(dune_approved(), "§99 · 1")
+
+
+def test_chapter_0_is_refused_with_the_main_scheme_example():
+    with pytest.raises(ValueError, match=r'^which scene\? a position is a story section and a scene; '
+                                         r'give it as "ch 1 · scene <k>"$'):
+        parse_position(hive_approved(), "Cast · 1")
+
+
+def test_the_main_scheme_is_the_one_most_sections_use():
+    assert main_scheme_first(hive_approved()) == "ch 1"
+    assert main_scheme_first(dune_approved()) == "§1"
+    tie = hive_approved()
+    tie["sections"] = tie["sections"][:3] + tie["sections"][5:6]
+    assert [u["label"] for u in tie["sections"]] == ["The Hive Opens", "ch 1", "ch 2", "The Swarm"]
+    assert main_scheme_first(tie) == "ch 1"
+    titled = copy.deepcopy(tie)
+    for u in titled["sections"]:
+        u["label"] = u["heading"][0]["text"]
+    assert main_scheme_first(titled) == "The Hive Opens"
+
+
+@pytest.mark.parametrize("approved, line", [
+    (hive_approved(), "Chapters go by number, like ch 1; the other sections go by the title the book prints. "
+                      "Add the scene too, like ch 1 · scene 1."),
+    (dune_approved(), "Sections go by number, like §1. Add the scene too, like §1 · scene 1.")])
+def test_the_scheme_line_names_only_the_first_label_of_each_numbered_scheme(approved, line):
+    assert scheme_line(approved) == line
+    first = main_scheme_first(approved)
+    for label in (u["label"] for u in approved["sections"] if u["label"] != first):
+        assert not re.search(rf"{re.escape(label)}(?![\d])", line, re.IGNORECASE), label
+
+
+def test_a_titles_only_book_names_its_first_title_as_the_example():
+    hive = hive_approved()
+    for u in hive["sections"]:
+        u["label"] = u["heading"][0]["text"]
+    hive["sections"] = [u for u in hive["sections"] if u["order"] in (1, 6)]
+    assert scheme_line(hive) == ("Sections go by the title the book prints; "
+                                 "add the scene too, like The Hive Opens · scene 1.")
 
 
 def test_position_line():
@@ -194,7 +307,7 @@ def test_cli_build_prints_the_cut_and_the_line(data, capsys, monkeypatch):
     assert json.loads(out) == {"cut": str(cut_dir(data, BOOK).resolve()), "line": LINE}
 
 
-@pytest.mark.parametrize("position, message", [("ch 3", "which scene?"), ("ch 9 · 1", "unknown section")])
+@pytest.mark.parametrize("position, message", [("ch 3", "which scene?"), ("ch 9 · 1", "I can't find that section")])
 def test_cli_build_exits_2_on_a_bad_position(data, capsys, monkeypatch, position, message):
     code, out, err = cli(capsys, monkeypatch, "build", BOOK, position, "--data-dir", str(data))
     assert (code, out) == (2, "") and message in err
@@ -248,16 +361,17 @@ def test_read_cut_always_holds_the_readers_own_section_up_to_the_scene(data):
     assert "## ch 1" not in out
 
 
-@pytest.mark.parametrize("section, held", [("ch 1", "## ch 1\n- [ch 1 · 1]"), ("Cast", "## Cast\n- [Cast]")])
+@pytest.mark.parametrize("section, held", [("ch 1", "## ch 1\n- [ch 1 · 1]"), ("chapter 1", "## ch 1\n- [ch 1 · 1]"),
+                                          ("1", "## ch 1\n- [ch 1 · 1]"), ("Cast", "## Cast\n- [Cast]")])
 def test_read_cut_gives_a_named_section_whole(data, section, held):
     move_to(data, BOOK, Position(3, 2))
     out = read_cut(data, BOOK, [], section=section)
     assert held in out
-    if section == "ch 1":
+    if held.startswith("## ch 1"):
         assert "[ch 1 · 2]" in out
 
 
-@pytest.mark.parametrize("section", ["ch 3", "ch 9"])
+@pytest.mark.parametrize("section", ["ch 3", "chapter 3", "ch 9"])
 def test_read_cut_refuses_a_section_not_in_the_cut_without_saying_why(data, section):
     move_to(data, BOOK, Position(2, 1))
     with pytest.raises(ValueError, match="is not in what you've read so far") as raised:

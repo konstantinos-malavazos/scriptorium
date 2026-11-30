@@ -51,6 +51,40 @@ def fixture_split() -> dict:
             "approved": True, "reasons": [], "flips": [], "units": units}
 
 
+def _approved_unit(order: int, label: str, heading: list[tuple[str, str]], scenes: int = 1) -> dict:
+    unit = _story(order, [{"role": role, "text": text} for role, text in heading],
+                  [[f"{label}, scene {k}, opens here."] for k in range(1, scenes + 1)])
+    unit["label"] = label
+    return unit
+
+
+def hive_approved() -> dict:
+    """An approved split shaped like Hive: a titled interlude first, then `CHAPTER n` headings
+    with subtitles, a second interlude, and one subtitle ("Wax") printed twice."""
+    cast = {"kind": "non-story", "id": "x1", "label": "Cast", "decision": "always", "paragraphs": ["A cast."]}
+    sections = [
+        _approved_unit(1, "The Hive Opens", [("title", "The Hive Opens")]),
+        _approved_unit(2, "ch 1", [("title", "CHAPTER 1"), ("subtitle", "Arrival")]),
+        _approved_unit(3, "ch 2", [("title", "CHAPTER 2"), ("subtitle", "Wax")]),
+        _approved_unit(4, "ch 3", [("title", "CHAPTER 3"), ("subtitle", "Drones"), ("epigraph", "Arrival")]),
+        _approved_unit(5, "ch 4", [("title", "CHAPTER 4"), ("subtitle", "Bonds")], scenes=2),
+        _approved_unit(6, "The Swarm", [("title", "The Swarm")]),
+        _approved_unit(7, "ch 5", [("title", "CHAPTER 5"), ("subtitle", "Wax")]),
+    ]
+    return {"book": "hive", "sections": sections, "chapter0": [cast]}
+
+
+def dune_approved(count: int = 12) -> dict:
+    """An approved split shaped like Children of Dune: `§n` sections headed by an epigraph and
+    its source, numbered by the bot."""
+    sections = []
+    for n in range(1, count + 1):
+        unit = _approved_unit(n, f"§{n}", [("epigraph", f"Saying number {n}. -The Preacher")])
+        unit["source_label"] = unit["epigraph_source"] = "The Preacher"
+        sections.append(unit)
+    return {"book": "cod", "sections": sections, "chapter0": []}
+
+
 def write_split(data_dir: Path, book: str, split: dict) -> Path:
     path = data_dir / book / "split.json"
     path.parent.mkdir(parents=True, exist_ok=True)

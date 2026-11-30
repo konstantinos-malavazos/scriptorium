@@ -89,7 +89,8 @@ cd ~/.openclaw/tools/scriptorium && python3 -m bot.discuss set 'ch 6 · scene 3'
 Exit codes, the same for every command:
 
 - **0**: use the output as the step below says.
-- **3**: reply with the last line it printed, word for word, and nothing else. Do not answer the
+- **3**: reply with the last line it printed, word for word, and nothing else, unless the table
+  says otherwise for that row (the lone section name). Do not answer the
   question, and do not run the command again in another form. This is how the script asks
   the reader where they are, refuses a section past them, asks for a limit, and tells the
   reader it could not follow a command.
@@ -103,7 +104,10 @@ What the reader says, and what you run:
 |---|---|---|
 | where they are: "I'm at ch 6 · scene 3", "ch 6, scene 3" | `set '<section> · scene <k>'` | reply with the printed line |
 | only a section: "I'm at ch 6" | `set '<section>'` | it exits 3 asking "Where in ch 6?"; reply with it |
-| "just started" / "finished" that section | `set '<section>' --start` / `--end` | reply with the printed line |
+| a message that is only a section's name, as the book heads it (a printed title or subtitle, or a label or number), with no question in it: "Bonds", "ch 4" | `set '<the message>'` | it exits 3 asking "Where in ch 4?"; reply with it. If `set` says it can't find that section, relay that line when the message is shaped like a label or a number ("ch 99", "chapter 99", "§ 70", "17"). Only a lone word or phrase that is not shaped like a label or number is not a section: answer it as a question (see "Answering") and do not relay that line |
+| in the same message, they just started / finished that section itself ("I just started ch 6", "I finished chapter 6") | `set '<section>' --start` / `--end` | reply with the printed line |
+| a part of a section: "part 2 of ch 4", "halfway through ch 4", "the second half of ch 4", "partway through ch 4" | `set '<section>'` | it exits 3 asking "Where in ch 4?"; reply with it. If they described the scene, `find '<their description>' --within '<section>'` instead. Never `--start` or `--end` for a part of a section |
+| "how do I name it?", "show me the labels", "what are the sections called?" | `scheme` | reply with the printed line, word for word |
 | a description of the scene they reached | `find '<their description>'`, with `--within '<section>'` when they named the section, or `--upto '<section or rough %>'` when they gave a limit | reply with the printed lines, word for word, and wait |
 | "yes, that one" / picks one of those | `set '<section> · scene <k>'` from the line they picked | reply with the printed line |
 | "where am I?" | `where` | reply with the printed line |
@@ -111,8 +115,9 @@ What the reader says, and what you run:
 | any question about the book | `read '<key words>' [--section '<section>']`, then `check` | see "Answering" |
 | "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap`, then `check` | see "Recapping" |
 
-Use the section exactly as the reader wrote it; never guess one, never list the book's
-sections, and never move the position unless the reader said where they are. A section the
+Use the section exactly as the reader wrote it, as a label, a number or a heading the book
+prints; never guess one, never list the book's sections (explain how they are named only with
+`scheme`), and never move the position unless the reader said where they are. A section the
 reader merely mentions in a question does not move it. The position only changes on `set`;
 if you lose track of a question you asked the reader, ask it again.
 

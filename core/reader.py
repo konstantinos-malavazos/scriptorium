@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from core.brief import Position
-from core.cut import POSITION_FILE, _content_words, _story, build_cut, cut_dir, parse_position
+from core.cut import (_POSITION, POSITION_FILE, _content_words, _matches, _story, ambiguous_line, build_cut, cut_dir,
+                      parse_position, resolve_section)
 from core.extract import Slot, _write_text, read_outputs
 from core.split import load_approved
 
@@ -76,19 +77,22 @@ def fresh_cut(data_dir: str | os.PathLike[str], book: str) -> Position | None:
 
 
 def _story_slot(approved: dict, label: str) -> Slot:
-    """The story section labelled exactly `label`; otherwise parse_position's own refusal."""
-    label = label.strip()
-    for slot in _story(approved):
-        if slot.section == label:
-            return slot
-    parse_position(approved, f"{label} · 1")
-    raise ValueError(f"unknown section {label!r}")
+    """The story section `label` names (resolve_section); otherwise parse_position's own refusal."""
+    try:
+        return resolve_section(approved, label)
+    except ValueError:
+        parse_position(approved, f"{label.strip()} · 1")
+        raise
 
 
 def bare_section(approved: dict, text: str) -> str | None:
-    """The story label when `text` is exactly one, with no scene; else None."""
+    """The story label `text` names, with no scene; None when it names a scene, no section, or
+    more than one (parse_position then gives the reader the refusal)."""
     text = text.strip()
-    return text if any(s.section == text for s in _story(approved)) else None
+    if any(p.fullmatch(text) for p in _POSITION):
+        return None
+    found = _matches(approved, text)
+    return found[0].section if len(found) == 1 else None
 
 
 def section_edge(approved: dict, label: str, edge: Literal["start", "end"]) -> Position:
@@ -119,18 +123,24 @@ def relation(approved: dict, saved: Position, label: str) -> Literal["behind", "
 
 
 def limit_order(approved: dict, marker: str) -> int:
-    """The running order a search may reach: a story label's own, or for a percentage
-    ("40%", "about 40%") the section holding that point of the story by word count.
+    """The running order a search may reach: for a percentage ("40%", "about 40%") the
+    section holding that point of the story by word count, else the order of the story
+    section `marker` names (resolve_section).
 
-    Raises ValueError (LIMIT_HINT) for anything else.
+    Raises ValueError: ambiguous_line for a name that fits two sections, LIMIT_HINT for
+    anything else.
     """
     marker = marker.strip()
     story = _story(approved)
-    for slot in story:
-        if slot.section == marker:
-            return slot.order
     m = _PERCENT.fullmatch(marker)
-    if m is None or float(m[1]) > 100:
+    if m is None:
+        found = _matches(approved, marker)
+        if len(found) > 1:
+            raise ValueError(ambiguous_line(approved))
+        if not found:
+            raise ValueError(LIMIT_HINT)
+        return found[0].order
+    if float(m[1]) > 100:
         raise ValueError(LIMIT_HINT)
     words = {u["order"]: u["words"] for u in approved["sections"]}
     target = sum(words[s.order] for s in story) * float(m[1]) / 100
