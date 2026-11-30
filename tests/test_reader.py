@@ -8,7 +8,7 @@ from core.extract import run
 from core.reader import (READER_FILE, Match, bare_section, find_scenes, first_sentence, fresh_cut, limit_order,
                          move_to, relation, saved_position, section_edge)
 from core.split import load_approved
-from tests.index_fixture import StubWorker, fixture_split, write_split
+from tests.index_fixture import StubWorker, fixture_split, hive_approved, write_split
 
 BOOK = "fx"
 INSTRUCTIONS = "# Worker instructions\n\nReply with one JSON object."
@@ -97,15 +97,28 @@ def test_fresh_cut_builds_nothing_before_a_position_is_set(data):
 # --- bare sections, edges and relations ---
 
 @pytest.mark.parametrize("text, label", [
-    ("ch 3", "ch 3"), ("  ch 3 ", "ch 3"), ("ch 3 · 2", None), ("Cast", None), ("ch 9", None), ("ch", None)])
+    ("ch 3", "ch 3"), ("  ch 3 ", "ch 3"), ("chapter 3", "ch 3"), ("Chapter 3", "ch 3"), ("3", "ch 3"),
+    ("ch 3 · 2", None), ("chapter 3 · 2", None), ("Cast", None), ("ch 9", None), ("ch", None)])
 def test_bare_section(approved, text, label):
     assert bare_section(approved, text) == label
+
+
+@pytest.mark.parametrize("text, label", [("Bonds", "ch 4"), ("Chapter 4 bonds", "ch 4"), ("the swarm", "The Swarm"),
+                                         ("Wax", None)])
+def test_bare_section_resolves_a_printed_heading_and_not_an_ambiguous_one(text, label):
+    assert bare_section(hive_approved(), text) == label
 
 
 def test_section_edges(approved):
     assert section_edge(approved, "ch 3", "start") == Position(3, 1)
     assert section_edge(approved, "ch 3", "end") == Position(3, 3)
     assert section_edge(approved, " ch 2 ", "end") == Position(2, 1)
+    assert section_edge(approved, "chapter 3", "end") == Position(3, 3)
+
+
+def test_an_edge_of_an_ambiguous_name_is_refused():
+    with pytest.raises(ValueError, match="^That could be more than one section"):
+        section_edge(hive_approved(), "wax", "start")
 
 
 @pytest.mark.parametrize("label", ["ch 9", "Cast"])
@@ -124,9 +137,14 @@ def test_relation_by_running_order(approved, label, where):
 
 
 def test_relation_refuses_an_unknown_label_without_listing_sections(approved):
-    with pytest.raises(ValueError, match="unknown section 'ch 9'") as raised:
+    with pytest.raises(ValueError) as raised:
         relation(approved, Position(2, 1), "ch 9")
-    assert "ch 3" not in str(raised.value)
+    assert str(raised.value) == "I can't find that section. Name it the way the book heads it, like ch 1 · scene 1."
+
+
+def test_relation_takes_a_section_as_the_book_heads_it(approved):
+    assert relation(approved, Position(2, 1), "chapter 3") == "past"
+    assert relation(approved, Position(2, 1), "1") == "behind"
 
 
 # --- search limits, first sentences and the scene search ---
@@ -134,6 +152,13 @@ def test_relation_refuses_an_unknown_label_without_listing_sections(approved):
 def test_limit_order_takes_a_label(approved):
     assert limit_order(approved, "ch 2") == 2
     assert limit_order(approved, " ch 3 ") == 3
+    assert limit_order(approved, "chapter 2") == 2
+
+
+def test_limit_order_takes_a_printed_heading_and_refuses_an_ambiguous_one():
+    assert limit_order(hive_approved(), "Bonds") == 5
+    with pytest.raises(ValueError, match="^That could be more than one section"):
+        limit_order(hive_approved(), "wax")
 
 
 def test_limit_order_maps_a_percentage_by_story_words(approved):

@@ -153,8 +153,8 @@ def test_moving_back_is_allowed(data, capsys):
     assert saved_order(data) == 1
 
 
-@pytest.mark.parametrize("text, words", [("ch 9 · scene 1", "unknown section"), ("ch 3 · scene 7", "which scene?"),
-                                         ("Cast", "which scene?")])
+@pytest.mark.parametrize("text, words", [("ch 9 · scene 1", "I can't find that section"),
+                                         ("ch 3 · scene 7", "which scene?"), ("Cast", "which scene?")])
 def test_a_position_the_book_does_not_have_is_asked_again_and_saves_nothing(data, capsys, text, words):
     code, out, _ = say(data, capsys, "set", text)
     assert code == 3 and words in out and "ch 2" not in out and "ch 3," not in out
@@ -163,7 +163,21 @@ def test_a_position_the_book_does_not_have_is_asked_again_and_saves_nothing(data
 
 def test_an_unknown_section_with_start_is_refused(data, capsys):
     code, out, _ = say(data, capsys, "set", "ch 9", "--start")
-    assert code == 3 and "unknown section" in out and saved(data) is None
+    assert code == 3 and "I can't find that section" in out and saved(data) is None
+
+
+def test_a_section_named_by_number_word_asks_where_in_the_label_the_book_uses(data, capsys):
+    assert say(data, capsys, "set", "chapter 3")[:2] == (3, WHERE_IN_LINE.format(label="ch 3"))
+    assert saved(data) is None
+    assert say(data, capsys, "set", "chapter 3", "--start")[:2] == (0, "Got it. Up to ch 3 · scene 1.")
+    assert saved_order(data) == 3
+
+
+def test_scheme_prints_one_line_naming_only_the_first_label(data, capsys):
+    code, out, _ = say(data, capsys, "scheme")
+    assert (code, out) == (0, "Chapters go by number, like ch 1. Add the scene too, like ch 1 · scene 1.")
+    assert "ch 2" not in out and "ch 3" not in out and "\n" not in out
+    assert saved(data) is None
 
 
 # --- place ---
@@ -176,8 +190,14 @@ def test_place_says_ok_at_or_behind_and_asks_before_a_section_past_the_reader(da
     assert say(data, capsys, "place", "ch 3")[:2] == (3, PAST_LINE)
     assert PAST_LINE == "That's past where you are — move there?"
     code, out, _ = say(data, capsys, "place", "ch 9")
-    assert code == 3 and "unknown section" in out
+    assert code == 3 and "I can't find that section" in out
     assert saved_order(data) == 2
+
+
+def test_place_takes_a_section_by_its_number_word(data, capsys):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    assert say(data, capsys, "place", "chapter 2")[:2] == (0, "ok")
+    assert say(data, capsys, "place", "chapter 3")[:2] == (3, PAST_LINE)
 
 
 # --- find ---
@@ -193,6 +213,11 @@ def test_find_shows_label_and_first_sentence_only(data, capsys):
     assert lines[1] == 'ch 1 · scene 1 — "Tamsin Rook crossed the quillfeather bridge at dusk."'
     assert "before nightfall" not in out  # the indexed summary is never shown
     assert saved(data) is None  # a match moves nothing until the reader says yes
+
+
+def test_find_within_a_section_named_by_its_number_word(data, capsys):
+    code, out, _ = say(data, capsys, "find", "quillfeather bridge", "--within", "chapter 1")
+    assert code == 0 and out.splitlines()[1].startswith("ch 1 · scene 1")
 
 
 def test_find_defaults_to_the_saved_section_and_never_opens_a_later_one(data, capsys):
@@ -227,6 +252,13 @@ def test_read_a_named_section_whole_or_refuse_one_past_the_reader(data, capsys):
     code, out, _ = say(data, capsys, "read", "--section", "ch 1")
     assert code == 0 and "## ch 1" in out
     assert say(data, capsys, "read", "anything", "--section", "ch 3")[:2] == (3, PAST_LINE)
+
+
+def test_read_a_section_named_by_its_number_word(data, capsys):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    code, out, _ = say(data, capsys, "read", "--section", "chapter 2")
+    assert code == 0 and "## ch 2" in out
+    assert say(data, capsys, "read", "anything", "--section", "chapter 3")[:2] == (3, PAST_LINE)
 
 
 def test_recap_needs_a_position(data, capsys):
@@ -382,6 +414,43 @@ def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
     assert "never list the book's sections" in recapping
     assert "`place 'ch 9'`" in recapping and "`read --section" in recapping and "`read 'Kell'`" in recapping
     assert "story so far" not in flat.casefold()
+
+
+def test_the_skill_keeps_start_and_end_for_a_whole_section_and_sends_a_part_to_set_or_find():
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
+    assert ("| in the same message, they just started / finished that section itself" in flat
+            and "| `set '<section>' --start` / `--end` |" in flat)
+    row = flat.split("| a part of a section: ")[1].split(" | ")
+    assert '"part 2 of ch 4", "halfway through ch 4", "the second half of ch 4"' in row[0]
+    assert row[1] == "`set '<section>'`"
+    assert "`find '<their description>' --within '<section>'`" in row[2]
+    assert "Never `--start` or `--end` for a part of a section" in row[2]
+
+
+def test_the_skill_explains_the_naming_only_through_the_scheme_command(data):
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
+    assert ('| "how do I name it?", "show me the labels", "what are the sections called?" '
+            '| `scheme` | reply with the printed line, word for word |') in flat
+    assert "never list the book's sections (explain how they are named only with `scheme`)" in flat
+    thread = {"<this thread's id>": THREAD, "'<this thread's name>'": quoted(NAME), "<the parent channel's id>": "123"}
+    code, out = run_in_shell(skill_line("bot.discuss set"), data, **thread, **{"set 'ch 6 · scene 3'": "scheme"})
+    assert (code, out) == (0, "Chapters go by number, like ch 1. Add the scene too, like ch 1 · scene 1.")
+
+
+def test_the_skill_takes_a_lone_section_name_as_a_position_and_falls_back_to_a_question(data):
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
+    assert ('| a message that is only a section\'s name, as the book heads it (a printed title or subtitle, '
+            'or a label or number), with no question in it: "Bonds", "ch 4" | `set \'<the message>\'` |') in flat
+    assert ("If `set` says it can't find that section, relay that line when the message is shaped like a label "
+            'or a number ("ch 99", "chapter 99", "§ 70", "17"). Only a lone word or phrase that is not shaped '
+            "like a label or number is not a section: answer it as a question" in flat
+            and "do not relay that line" in flat)
+    assert "and nothing else, unless the table says otherwise for that row (the lone section name)." in flat
+    thread = {"<this thread's id>": THREAD, "'<this thread's name>'": quoted(NAME), "<the parent channel's id>": "123"}
+    code, out = run_in_shell(skill_line("bot.discuss set"), data, **thread, **{"set 'ch 6 · scene 3'": "set 'ch 3'"})
+    assert (code, out) == (3, WHERE_IN_LINE.format(label="ch 3"))
+    code, out = run_in_shell(skill_line("bot.discuss set"), data, **thread, **{"set 'ch 6 · scene 3'": "set 'Bonds'"})
+    assert code == 3 and "I can't find that section" in out
 
 
 def test_the_skill_sends_the_answer_to_check_only_through_the_quoted_heredoc():
