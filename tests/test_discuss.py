@@ -427,6 +427,16 @@ def test_the_skill_keeps_start_and_end_for_a_whole_section_and_sends_a_part_to_s
     assert "Never `--start` or `--end` for a part of a section" in row[2]
 
 
+def test_the_skill_passes_within_only_for_a_section_the_reader_named():
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
+    row = flat.split("| a description of the scene they reached | ")[1].split(" | ")
+    assert "`find '<their description>'`" in row[0]
+    assert "`--within '<section>'` only when they named a section the way the book prints it" in row[0]
+    assert 'never a "part" word like "part 2" or "the second half"' in row[0]
+    assert "with nothing that names a section, no `--within`" in row[0]
+    assert "without the position words" in row[0]
+
+
 def test_the_skill_explains_the_naming_only_through_the_scheme_command(data):
     flat = " ".join(SKILL.read_text(encoding="utf-8").split())
     assert ('| "how do I name it?", "show me the labels", "what are the sections called?" '

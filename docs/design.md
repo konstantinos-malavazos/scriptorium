@@ -179,8 +179,12 @@ Decided in [#4](https://github.com/konstantinos-malavazos/scriptorium/issues/4).
   reader named, or up to the end of the remembered position's section, or up to a rough
   marker the reader gives: a section, or a percentage ("about 40%", by story word count).
   "Part two" is not a limit yet. With no limit known, it asks for one first. It shows at
-  most 3 matches, each as its label plus the scene's first sentence, never a summary, and
-  the position moves only when the reader confirms one.
+  most 3 matches, each as its label plus the sentence of that scene that best fits the
+  description (about 20 words, the book's own text, never a summary), and the position
+  moves only when the reader confirms one. A quoted scene opening finds that scene alone;
+  matches far weaker than the best, and one-word matches when a better one exists, are not
+  shown. The reader's words match other forms of the same word ("killed" finds "kills"),
+  and a name typed short or a letter off ("Zeta" finds "Zetty").
 - **The position is stored in a file,** `<book>/reader.json` (`{label, scene, order}`), not
   in the thread session. It is written only after `cut/` was rebuilt there, and every read
   and check rebuilds a cut that drifted from it. A question the bot asked and has not had
