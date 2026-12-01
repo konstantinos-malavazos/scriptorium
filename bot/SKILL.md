@@ -144,7 +144,14 @@ if you lose track of a question you asked the reader, ask it again.
      exactly `That's not in what you've read so far.` Never reword that line (no "isn't
      named", "not yet" or "so far" of your own) and never hint that something comes later;
    - write "the book hasn't said" only as a cited sentence, when a line of the output itself
-     shows the thing is unknown.
+     shows the thing is unknown;
+   - If the book says characters suspect something, say so once, with its citation, and add
+     no evidence for or against it;
+   - Never say or suggest that the book answers the question further on, however you word
+     it;
+   - Do not guess at hidden motives or say a scene was staged; report what characters say
+     and do;
+   - Do not offer earlier moments as clues to a question the book leaves open.
 3. Check it before posting, with the answer on stdin:
 
    ```
