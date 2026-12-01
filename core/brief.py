@@ -8,13 +8,15 @@ passed in. It never sees split text.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import NamedTuple
 
 RECENT_SECTIONS = 3
 RECAP_KEY_MAX = 8
 CHAPTER0_LABEL = "chapter 0"
-RECAP_WHOLE_BUDGET = 4500
+RECAP_WHOLE_BUDGET = 3000
 RECAP_RECENT_BUDGET = 6500
+RECAP_TOTAL_BUDGET = 12000  # must equal core.cut.READ_BUDGET; brief cannot import cut
 EARLIER_NOTE = "(Some scene lines are left out here to fit; read the sections by name for more.)"
 
 _SENTENCE_END = re.compile(r"[.!?][\"'”’»)]*(?=\s|$)")
@@ -83,17 +85,23 @@ def build_brief(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
     }
 
 
-def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], upto: Position) -> dict:
-    """{summaries, recent, key, also}: the material a recap at `upto` is written from.
+def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], upto: Position,
+                chapter0_labels: Sequence[str] = ()) -> dict:
+    """{summaries, recent, key, also, terms}: the material a recap at `upto` is written from.
 
     `summaries` is every story section behind `upto` (chapter 0 left out); `recent` the last
     RECENT_SECTIONS of them in detail. `key` holds the brief's character entries for at most
     RECAP_KEY_MAX people who are the pov of a scene in `recent` or appear in 2+ of its
     sections, ranked by how many of those sections they appear in (a pov counts as appearing),
     ties by casefolded name then name; `also` every other name in `recent`, sorted.
+
+    `terms` is every term behind `upto` as {term, meaning, tag}: the last distinct meaning
+    (term identity is casefolded, the latest spelling shown) with the tag of the scene that
+    set it. A chapter-0 term is tagged with `chapter0_labels`, the printed chapter-0 labels in
+    split order, and left out when none are given, as it would have no valid citation.
     """
-    story = [(label, scenes) for label, scenes, is_chapter0 in included_scenes(chapter0, sections, upto)
-             if not is_chapter0]
+    included = included_scenes(chapter0, sections, upto)
+    story = [(label, scenes) for label, scenes, is_chapter0 in included if not is_chapter0]
     summaries = [{"section": label, "scenes": [{"scene": s["scene"], "summary": s["summary"]} for s in scenes]}
                  for label, scenes in story]
     recent = [{"section": label,
@@ -113,7 +121,21 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
     key = key[:RECAP_KEY_MAX]
     keyed = {c["name"] for c in key}
     also = sorted((n for n in sections_of if n not in keyed), key=lambda n: (n.casefold(), n))
-    return {"summaries": summaries, "recent": recent, "key": key, "also": also}
+
+    terms: dict[str, dict] = {}
+    for label, scenes, is_chapter0 in included:
+        if is_chapter0 and not chapter0_labels:
+            continue
+        for s in scenes:
+            tag = _chapter0_tag(chapter0_labels) if is_chapter0 else _cite(label, s["scene"])
+            for t in s["terms"]:
+                entry = terms.get(t["term"].casefold())
+                if entry is None or entry["meaning"] != t["meaning"]:
+                    terms[t["term"].casefold()] = {"term": t["term"], "meaning": t["meaning"], "tag": tag}
+                else:
+                    entry["term"] = t["term"]
+    return {"summaries": summaries, "recent": recent, "key": key, "also": also,
+            "terms": [terms[k] for k in sorted(terms)]}
 
 
 def render_brief(brief: dict) -> str:
@@ -146,6 +168,50 @@ def _first_sentence(text: str) -> str:
 
 def _cite(label: str, scene: int) -> str:
     return f"[{label} · {scene}]"
+
+
+def _chapter0_tag(labels: Sequence[str]) -> str:
+    """The same form as core.merge.chapter0_tag, which this module cannot import."""
+    return " ".join(f"[{label}]" for label in labels)
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    words = r"\s+".join(re.escape(word) for word in term.split())
+    return re.compile(rf"(?<![^\W_]){words}(?:s|es|'s|’s)?(?![^\W_])", re.IGNORECASE)
+
+
+def terms_in(texts: list[str], terms: list[dict]) -> list[dict]:
+    """The `terms` whose "term" appears in `texts`, ordered by first appearance: every term
+    found in texts[0] first, in the order they occur there, then texts[1], and so on.
+
+    A term appears when it occurs in any case, on word boundaries, with any whitespace
+    between its words and an optional plural or possessive ending (s, es, 's, ’s) on the
+    last one: "Domne" appears in "the DOMNES' rule", "burn" does not in "sunburnt".
+    """
+    found: list[tuple[int, int, dict]] = []
+    for term in terms:
+        pattern = _term_pattern(term["term"])
+        for i, text in enumerate(texts):
+            match = pattern.search(text)
+            if match:
+                found.append((i, match.start(), term))
+                break
+    found.sort(key=lambda f: (f[0], f[1]))
+    return [term for _, _, term in found]
+
+
+def render_terms(terms: list[dict], room: int) -> str:
+    """`- **term**: meaning tag` per term, in order, stopping at the first line that would take
+    the text past `room` characters; "" when none fits."""
+    lines: list[str] = []
+    used = -1
+    for t in terms:
+        line = f"- **{t['term']}**: {t['meaning']} {t['tag']}"
+        if used + 1 + len(line) > room:
+            break
+        lines.append(line)
+        used += 1 + len(line)
+    return "\n".join(lines)
 
 
 def _cite_seen(seen: str) -> str:
@@ -198,6 +264,11 @@ def render_recap(recap: dict, position_line: str) -> str:
     (RECAP_RECENT_BUDGET) drops the event bullets of its oldest section first; once every
     event is gone it drops the oldest scenes, but always keeps the last one. Who is in play
     is never cut.
+
+    Last comes `## Terms`: each of recap["terms"] that appears (terms_in) in the recent
+    block, who is in play or the whole-story block, in that order of priority, given what
+    is left of RECAP_TOTAL_BUDGET for the whole text; the terms that do not fit are dropped
+    from the end. With no "terms" key, or none that appears or fits, there is no such block.
     """
 
     def recent_block(events_from: int, scenes_dropped: int) -> str:
@@ -242,4 +313,11 @@ def render_recap(recap: dict, position_line: str) -> str:
              "## The whole story, one line per scene\n\n" + whole,
              "## The latest sections in full\n\n" + recent,
              "## Who is in play\n\n" + "\n".join(who)]
+    found = terms_in([recent, "\n".join(who), whole], recap.get("terms", []))
+    if found:
+        head = "## Terms\n\n"
+        room = RECAP_TOTAL_BUDGET - len("\n\n".join(parts)) - len("\n\n" + head) - len("\n")
+        lines = render_terms(found, room)
+        if lines:
+            parts.append(head + lines)
     return "\n\n".join(parts) + "\n"

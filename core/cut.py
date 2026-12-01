@@ -27,7 +27,7 @@ import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from core.brief import CHAPTER0_LABEL, Position
+from core.brief import CHAPTER0_LABEL, Position, render_terms, terms_in
 from core.extract import Slot, read_outputs, slots
 from core.merge import merge, render_characters, render_glossary, render_timeline
 from core.split import DEFAULT_DATA_DIR, SplitNotApproved, load_approved
@@ -53,6 +53,8 @@ _STOPWORDS = frozenset("""
     here other said says your whom whose
 """.split())
 READ_BUDGET = 12000
+READ_TERMS_ROOM = 1500
+_LEADING_TAGS = re.compile(r"- ((?:\[[^\[\]]*\] ?)+) ?(.*)", re.DOTALL)
 MORE_NOTE = "(More matched than fits here; ask about something narrower.)"
 
 
@@ -344,9 +346,15 @@ def read_cut(data_dir: str | os.PathLike[str], book: str, words: Iterable[str],
     files inside cut/. Kept, in this order until `budget` characters: the timeline of the
     reader's own section and of `section`, whole; every character and glossary block whose
     heading holds a query word; every other timeline entry (scene line with its events)
-    holding one. Matching is case-insensitive on substrings. When something does not fit,
-    the text ends with MORE_NOTE. Raises ValueError with no saved position, or for a
-    `section` that is not in the cut (past the reader, or unknown: never said which).
+    holding one. Matching is case-insensitive on substrings. When that does not all fit, it
+    is packed again with READ_TERMS_ROOM held back.
+
+    Then `# Terms`: each glossary term that appears (core.brief.terms_in) in the text kept,
+    and whose block the `# Glossary` part does not already print, with its newest meaning
+    (the cut stops at the position) and that meaning's tag, in order of first appearance,
+    dropped from the end when out of room. When anything does not fit, the text ends with
+    MORE_NOTE. Raises ValueError with no saved position, or for a `section` that is not in
+    the cut (past the reader, or unknown: never said which).
     """
     from core.reader import fresh_cut  # core.reader imports this module
 
@@ -375,25 +383,44 @@ def read_cut(data_dir: str | os.PathLike[str], book: str, words: Iterable[str],
     def is_whole(heading: str) -> bool:
         return heading in whole or any(label in whole for label in heading.split(", "))
 
+    glossary = _blocks((cut / "glossary.md").read_text(encoding="utf-8"))
     groups: list[tuple[str, list[str]]] = [
         ("# Timeline (whole sections)", [f"## {h}\n" + "\n".join(e) for h, e in timeline if is_whole(h)])]
-    for title, name in (("# Characters", "characters.md"), ("# Glossary", "glossary.md")):
-        blocks = _blocks((cut / name).read_text(encoding="utf-8"))
+    for title, blocks in (("# Characters", _blocks((cut / "characters.md").read_text(encoding="utf-8"))),
+                          ("# Glossary", glossary)):
         groups.append((title, [f"## {h}\n" + "\n".join(e) for h, e in blocks if hit(h)]))
     groups.append(("# Timeline (matching scenes)", [
         f"## {h}\n" + "\n".join(hits) for h, e in timeline
         if not is_whole(h) and (hits := [x for x in e if hit(x)])]))
+    flat = [(title, block) for title, blocks in groups for block in blocks]
 
-    out = position["line"]
+    def pack(limit: int) -> tuple[str, int]:
+        out, last = position["line"], None
+        for n, (title, block) in enumerate(flat):
+            piece = ("\n\n" + title if title != last else "") + "\n\n" + block
+            if len(out) + len(piece) > limit:
+                return out, n
+            out, last = out + piece, title
+        return out, len(flat)
+
     room = budget - len(MORE_NOTE) - 2
-    for title, blocks in groups:
-        if not blocks:
-            continue
-        for i, block in enumerate(blocks):
-            piece = ("\n\n" + title if i == 0 else "") + "\n\n" + block
-            if len(out) + len(piece) > room:
-                return out + "\n\n" + MORE_NOTE
-            out += piece
+    out, packed = pack(room)
+    if packed < len(flat):
+        out, packed = pack(room - READ_TERMS_ROOM)
+    printed = {block for title, block in flat[:packed] if title == "# Glossary"}
+
+    terms = []
+    for h, e in glossary:
+        match = _LEADING_TAGS.fullmatch(e[-1]) if e else None
+        if match and f"## {h}\n" + "\n".join(e) not in printed:
+            terms.append({"term": h, "meaning": match.group(2), "tag": match.group(1).strip()})
+    found = terms_in([out[len(position["line"]):]], terms)
+    title = "\n\n# Terms\n\n"
+    lines = render_terms(found, room - len(out) - len(title))
+    if lines:
+        out += title + lines
+    if packed < len(flat) or len(found) > len(lines.splitlines()):
+        return out + "\n\n" + MORE_NOTE
     return out + "\n"
 
 

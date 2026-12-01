@@ -132,7 +132,7 @@ def _recap(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         return 3
     approved = load_approved(data_dir, book)
     chapter0, sections = read_outputs(data_dir, book, approved, upto)
-    recap = build_recap(chapter0, sections, upto)
+    recap = build_recap(chapter0, sections, upto, chapter0_labels=[u["label"] for u in approved["chapter0"]])
     print(render_recap(recap, position_line(_label(approved, upto), upto.scene)).rstrip("\n"))
     return 0
 

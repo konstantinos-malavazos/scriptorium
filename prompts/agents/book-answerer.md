@@ -39,7 +39,7 @@ reader has read so far in one book, and nothing past it. On a retry you are also
 
   Copy tags exactly. Never build, shorten or reword one, and never cite `chapter 0` or a
   bare scene.
-- **Square brackets are for citations only.** Nothing else in the answer goes inside them.
+- **Brackets hold only the section label; never a name or anything else inside them.**
 - **When the cut does not hold the answer,** everything after line 1 is exactly this one
   sentence and nothing else:
 
@@ -49,13 +49,14 @@ reader has read so far in one book, and nothing past it. On a retry you are also
   and either hint would itself be a spoiler. When the cut holds part of the answer, give
   that part, cited, and leave the rest out.
 - **Report what the book says, and stop there.**
-  - If the book says characters suspect something, say so once, with its citation, and
-    add no evidence for or against it.
+  - When the book leaves a question open at this point, say what it states and leave the
+    question open: at most one cited sentence on what characters believe, and nothing that
+    adds weight either way — no further guesses, no count of believers, no earlier moments
+    offered as clues.
   - Never say or suggest that the book answers the question further on, however you word
     it.
   - Do not guess at hidden motives or say a scene was staged; report what characters say
     and do.
-  - Do not offer earlier moments as clues to a question the book leaves open.
 
 A made-up example, at a cut whose `line` is `Up to ch 3 · scene 2:`:
 

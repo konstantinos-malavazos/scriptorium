@@ -145,13 +145,18 @@ if you lose track of a question you asked the reader, ask it again.
      named", "not yet" or "so far" of your own) and never hint that something comes later;
    - write "the book hasn't said" only as a cited sentence, when a line of the output itself
      shows the thing is unknown;
-   - If the book says characters suspect something, say so once, with its citation, and add
-     no evidence for or against it;
+   - When the book leaves a question open at this point, say what it states and leave the
+     question open: at most one cited sentence on what characters believe, and nothing that
+     adds weight either way — no further guesses, no count of believers, no earlier moments
+     offered as clues.
+   - The first time the answer uses one of the book's own terms, say what it means in a few
+     plain words taken only from the `# Terms` or `# Glossary` part of what `read` printed;
+     where the term adds nothing, use plain words instead; never explain a term those parts
+     do not hold;
    - Never say or suggest that the book answers the question further on, however you word
      it;
    - Do not guess at hidden motives or say a scene was staged; report what characters say
-     and do;
-   - Do not offer earlier moments as clues to a question the book leaves open.
+     and do.
 3. Check it before posting, with the answer on stdin:
 
    ```
@@ -201,6 +206,10 @@ When the reader asks to be reminded of the story ("refresh me", "remind me what 
    - every fact carries a citation copied from the output, in square brackets, for example
      `[ch 9 · 2]`. A person whose line ends `(chapter 0)` has no citation to copy: cite them
      from a scene line or leave the fact out, and never write `[chapter 0]`;
+   - the first time the recap uses one of the book's own terms, say what it means in a few
+     plain words taken only from the `## Terms` block of what `recap` printed; where the
+     term adds nothing, use plain words instead; never explain a term that block does not
+     hold;
    - never list the book's sections, never hint at what comes after the reader's scene, and
      use none of the words `check` rejects (step 4 of "Answering").
 5. Check it and post it exactly as in steps 3 and 4 of "Answering", with the recap in place

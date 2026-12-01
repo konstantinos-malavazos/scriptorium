@@ -6,8 +6,8 @@ import re
 import pytest
 
 from core.brief import Position
-from core.cut import (FALLBACK, MORE_NOTE, build_cut, check_answer, citations, cut_dir, main, main_scheme_first,
-                      parse_position, position_line, read_cut, resolve_section, scheme_line)
+from core.cut import (FALLBACK, MORE_NOTE, READ_TERMS_ROOM, build_cut, check_answer, citations, cut_dir, main,
+                      main_scheme_first, parse_position, position_line, read_cut, resolve_section, scheme_line)
 from core.extract import run
 from core.reader import move_to
 from core.split import load_approved
@@ -410,6 +410,63 @@ def test_read_cut_needs_a_saved_position(data):
 def test_every_citation_read_cut_returns_passes_the_check(data, approved):
     move_to(data, BOOK, Position(3, 2))
     out = read_cut(data, BOOK, ["Tamsin", "Orrin", "lanternwick", "Corvin", "Ilse"], section="ch 1")
+    assert "\n\n# Terms\n\n- **" in out
     tags = sorted(set(re.findall(r"\[[^\[\]]*\]", out)))
     assert "[Cast]" in tags and "[ch 2 · 1]" in tags
     assert check_answer(LINE + "\n" + " ".join(tags), approved, Position(3, 2)) == []
+
+
+class ChangingWorker(StubWorker):
+    """The stub, but ch 3 · scene 2 gives quillfeather a second meaning."""
+
+    def __call__(self, step):
+        reply = json.loads(super().__call__(step))
+        if reply["section"] == "ch 3":
+            reply["scenes"][1]["terms"].append({"term": "Quillfeather", "meaning": "a thing from ch 1, a rope bridge"})
+        return json.dumps(reply, ensure_ascii=False)
+
+
+@pytest.fixture
+def changing(tmp_path):
+    write_split(tmp_path, BOOK, fixture_split())
+    run(tmp_path, BOOK, INSTRUCTIONS, ChangingWorker())
+    return tmp_path
+
+
+def terms_of(out):
+    return out.split("\n\n# Terms\n\n")[1] if "\n\n# Terms\n\n" in out else ""
+
+
+def test_read_cut_terms_hold_the_newest_meaning_at_or_before_the_position(changing):
+    move_to(changing, BOOK, Position(3, 2))
+    terms = terms_of(read_cut(changing, BOOK, ["Tamsin"]))
+    assert "- **Quillfeather**: a thing from ch 1, a rope bridge [ch 3 · 2]" in terms
+    assert "- **thornwick**: a thing from ch 3 [ch 3 · 1]" in terms
+    move_to(changing, BOOK, Position(3, 1))
+    terms = terms_of(read_cut(changing, BOOK, ["Tamsin"]))
+    assert "- **quillfeather**: a thing from ch 1 [ch 1 · 1]" in terms and "rope bridge" not in terms
+
+
+def test_read_cut_terms_leave_out_a_term_defined_past_the_position(changing):
+    move_to(changing, BOOK, Position(2, 1))
+    out = read_cut(changing, BOOK, ["Tamsin", "thornwick"])
+    assert "- **brambleglass**: a thing from ch 2 [ch 2 · 1]" in terms_of(out)
+    assert "thornwick" not in out
+
+
+def test_read_cut_terms_never_repeat_a_term_the_glossary_part_prints(data):
+    move_to(data, BOOK, Position(3, 2))
+    out = read_cut(data, BOOK, ["quillfeather"])
+    assert "# Glossary\n\n## quillfeather\n- [ch 1 · 1] a thing from ch 1" in out
+    assert "**quillfeather**" not in terms_of(out) and "- **thornwick**" in terms_of(out)
+
+
+def test_read_cut_keeps_room_for_terms_when_the_rest_overflows(data, monkeypatch):
+    assert READ_TERMS_ROOM == 1500
+    move_to(data, BOOK, Position(3, 3))
+    words = ["nightfall", "Tamsin", "Ilse"]
+    body = read_cut(data, BOOK, words).split("\n\n# Terms\n\n")[0]
+    monkeypatch.setattr("core.cut.READ_TERMS_ROOM", 300)
+    out = read_cut(data, BOOK, words, budget=len(body))
+    assert len(out) <= len(body) and out.endswith(MORE_NOTE)
+    assert terms_of(out).startswith("- **thornwick**: a thing from ch 3 [ch 3 · 1]")
