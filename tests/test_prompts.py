@@ -20,6 +20,7 @@ PROMPTS = ROOT / "prompts"
 AGENT = PROMPTS / "agents" / "section-worker.md"
 SKILL = PROMPTS / "skills" / "index-book" / "SKILL.md"
 ANSWERER = PROMPTS / "agents" / "book-answerer.md"
+BOT_SKILL = ROOT / "bot" / "SKILL.md"
 ASK_SKILL = PROMPTS / "skills" / "ask-book" / "SKILL.md"
 WRITER = PROMPTS / "agents" / "question-writer.md"
 JUDGE = PROMPTS / "agents" / "judge.md"
@@ -217,6 +218,21 @@ def test_instructions_ask_for_who_a_character_is_explained_terms_and_stated_cont
                  "any word or phrase the text explains or defines", "a second name this scene gives",
                  "an event records what it holds", "says who does what to whom"):
         assert rule in text, rule
+
+
+ANSWERING_RULES = (
+    "say so once, with its citation, and add no evidence for or against it",
+    "Never say or suggest that the book answers the question further on",
+    "guess at hidden motives or say a scene was staged; report what characters say and do",
+    "offer earlier moments as clues to a question the book leaves open",
+)
+
+
+def test_both_answerers_carry_the_four_no_hint_rules():
+    for path in (ANSWERER, BOT_SKILL):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        for rule in ANSWERING_RULES:
+            assert rule in text, (path.name, rule)
 
 
 def test_question_writer_is_pinned_to_opus_at_high_with_read_only():

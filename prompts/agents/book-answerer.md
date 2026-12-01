@@ -48,6 +48,14 @@ reader has read so far in one book, and nothing past it. On a retry you are also
   Never hint at whether the book answers it later or never: you cannot tell from the cut,
   and either hint would itself be a spoiler. When the cut holds part of the answer, give
   that part, cited, and leave the rest out.
+- **Report what the book says, and stop there.**
+  - If the book says characters suspect something, say so once, with its citation, and
+    add no evidence for or against it.
+  - Never say or suggest that the book answers the question further on, however you word
+    it.
+  - Do not guess at hidden motives or say a scene was staged; report what characters say
+    and do.
+  - Do not offer earlier moments as clues to a question the book leaves open.
 
 A made-up example, at a cut whose `line` is `Up to ch 3 · scene 2:`:
 
