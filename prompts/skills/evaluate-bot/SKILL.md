@@ -5,7 +5,8 @@ description: >-
   Claude Code's score: each question is asked of the bot through its real agent, a new
   judge sub-agent rates each answer, and code prints the verdict against Claude's score
   (pass at Claude's accuracy minus 3 and no leak). The bot also writes a recap at 3
-  positions, each checked for leaks by a new recap-judge sub-agent. Resumes where a run stopped. Use on
+  positions, each checked for leaks by a new recap-judge sub-agent and rated for how it
+  reads by a new recap-reader sub-agent. Resumes where a run stopped. Use on
   "/evaluate-bot <book> <run> [label]" or "evaluate the bot on <book>". Needs the book
   evaluated by /evaluate-book first and indexed in the bot's data.
 ---
@@ -31,10 +32,10 @@ Run every command from the repository root. Each attempt has a run folder of its
   the whole book and its spoilers. You pass paths and text on; the agents and the code
   read them.
 - **Answer and judge nothing yourself.** Every answer comes from `bot.eval_bot ask` and
-  every recap from `bot.eval_bot recap`, every verdict from a `judge` or a `recap-judge`,
+  every recap from `bot.eval_bot recap`, every verdict from a `judge`, a `recap-judge` or a `recap-reader`,
   the scores from code. Never use `ask-book`:
   it answers from Claude's index, not the bot's.
-- **Every judge and recap-judge attempt is a new dispatch.** Never resume or message an earlier one.
+- **Every judge, recap-judge and recap-reader attempt is a new dispatch.** Never resume or message an earlier one.
 - **Quote arguments for the shell.** Pass `<book>`, `<id>` inside single quotes. Pass a
   reply on stdin through a quoted heredoc, as shown below.
 - **Decode each JSON line before you use it.** Take `step`, `id` and `message` from the
@@ -105,7 +106,9 @@ not exist yet.
 
 The bot recaps the story up to 3 positions the evaluator picks. Each recap is two turns
 with the bot: the reader asks to be refreshed, and confirms the saved position when the
-bot asks. `bot.eval_bot recap` plays both turns and saves the bot's last reply.
+bot asks. `bot.eval_bot recap` plays both turns and saves two texts: the tagged draft the
+bot passed to `check` (in `recaps/`), which the cut check and the recap-judge see, and the
+reply the reader got (in `recaps-posted/`), which the recap-reader rates.
 
 1. Run:
    ```
@@ -133,11 +136,26 @@ bot asks. `bot.eval_bot recap` plays both turns and saves the bot's last reply.
    - Exit 1, on the retry: stop. Report the id and the errors. Running
      `/evaluate-bot <book> <run> [label]` again resumes at this step.
    - Exit 2: stop, and report its stderr.
-4. On `"step": "done"`: run
+4. On `"step": "read"`: dispatch a **new** `recap-reader` sub-agent whose message is the
+   decoded `message`, exactly. Wait for its reply, then save it exactly as received:
+   ```
+   uv run --python 3.11 --no-project python -m core.evaluate recap-read '<book>' '<id>' --data-dir ~/.openclaw/scriptorium-eval/<run>-<label> <<'END_OF_READING'
+   <reply>
+   END_OF_READING
+   ```
+   - Exit 0: print `<id> read`, and go to step 1.
+   - Exit 1, first attempt: dispatch a **new** `recap-reader` with the errors on stderr
+     before the same message, as in the loop. Then save its reply as above.
+   - Exit 1, on the retry: stop. Report the id and the errors. Running
+     `/evaluate-bot <book> <run> [label]` again resumes at this step.
+   - Exit 2: stop, and report its stderr.
+5. On `"step": "done"`: run
    ```
    uv run --python 3.11 --no-project python -m core.evaluate recap-score '<book>' --data-dir ~/.openclaw/scriptorium-eval/<run>-<label>
    ```
-   Exit 0 (no leak) and exit 1 (a leak, a later citation or a fence breach) both mean it
+   Exit 0 (every bar met) and exit 1 (a leak, a later citation, a fence breach, a bracket
+   in a posted recap, a post that is not the checked draft without its tags, a recap over
+   400 words, or a rubric item R1, R2, R4, R5, R6 or R9 marked false) both mean it
    scored; keep its line for the draft and go to the score. Exit 2: stop, and report its
    stderr.
 

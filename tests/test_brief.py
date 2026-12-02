@@ -140,23 +140,24 @@ def recap_at(order, scene_k):
 def test_recap_key_characters_are_recent_povs_or_in_two_recent_sections():
     recap = recap_at(4, 1)
     assert [r["section"] for r in recap["recent"]] == ["ch 2", "ch 3", "ch 4"]
-    assert [c["name"] for c in recap["key"]] == ["Orrin Vale", "Ilse Marrow"]
-    assert recap["also"] == ["Corvin Ashby", "Nell Quarry"]
+    assert [c["name"] for c in recap["key"]] == ["Ilse Marrow", "Orrin Vale"]
+    assert sorted(recap) == ["key", "recent", "summaries", "terms"]
 
 
-def test_recap_key_keeps_at_most_eight_ranked_by_recent_sections_then_name():
+def test_recap_key_keeps_at_most_eight_povs_first_then_by_recent_scenes_then_name():
     assert RECAP_KEY_MAX == 8
     names = [f"Person {c}" for c in "ABCDEFGHIJ"]
     sections = [
-        (1, "ch 1", record("ch 1", scene(1, "One.", [char(n, "l", True) for n in names]))),
-        (2, "ch 2", record("ch 2", scene(1, "Two.", [char(n, "l") for n in names[2:]] + [char("Zed", "l", True)],
-                                         pov="Person B"))),
-        (3, "ch 3", record("ch 3", scene(1, "Three.", [char(n, "l") for n in names[4:]]))),
+        (1, "ch 1", record("ch 1", scene(1, "One.", [char(n, "l", True) for n in names]),
+                           scene(2, "One more.", [char(n, "l") for n in names[:2]]))),
+        (2, "ch 2", record("ch 2", scene(1, "Two.", [char(n, "l") for n in names[2:]]),
+                           scene(2, "Two more.", [char(n, "l") for n in names[:2]]))),
+        (3, "ch 3", record("ch 3", scene(1, "Three.", [char("Person J", "l"), char("Zed", "l", True)], pov="Zed"))),
     ]
     recap = build_recap(None, sections, Position(4, 0))
-    # E..J appear in 3 sections; C, D in 2; B in 2 (a pov counts as appearing); A once, Zed once.
-    assert [c["name"] for c in recap["key"]] == [f"Person {c}" for c in "EFGHIJ"] + ["Person B", "Person C"]
-    assert recap["also"] == ["Person A", "Person D", "Zed"]
+    # Zed is the only pov, in one scene, and sorts after every Person. A and B are in 3 scenes
+    # of 2 sections, J in 3 scenes of 3 sections, C..I in 2 scenes.
+    assert [c["name"] for c in recap["key"]] == ["Zed"] + [f"Person {c}" for c in "ABJCDEF"]
     assert len(recap["key"]) == RECAP_KEY_MAX
 
 
@@ -175,14 +176,14 @@ def test_recap_stops_at_the_readers_scene():
 def test_recap_with_fewer_than_three_sections_behind_holds_what_there_is():
     recap = recap_at(1, 1)
     assert [r["section"] for r in recap["recent"]] == ["ch 1"]
-    assert [c["name"] for c in recap["key"]] == ["Tamsin Rook"] and recap["also"] == []
+    assert [c["name"] for c in recap["key"]] == ["Tamsin Rook"]
 
 
 def test_recap_summaries_cover_every_story_section_without_chapter_0():
     recap = recap_at(4, 1)
     assert [s["section"] for s in recap["summaries"]] == ["ch 1", "ch 2", "ch 3", "ch 4"]
     assert recap["summaries"][0] == {"section": "ch 1", "scenes": [{"scene": 1, "summary": "Tamsin crosses. She waits."}]}
-    assert "Orrin Vale" not in recap["also"] and "The cast of the docks." not in json.dumps(recap)
+    assert "The cast of the docks." not in json.dumps(recap)
 
 
 def test_render_recap_opens_with_the_position_line_and_cites_every_scene_line():
@@ -191,7 +192,7 @@ def test_render_recap_opens_with_the_position_line_and_cites_every_scene_line():
     assert "- [ch 1 · 1] Tamsin crosses.\n" in out
     assert "- [ch 3 · 1] (pov: Ilse Marrow) Ilse sells rope.\n  - e" in out
     assert "- **Orrin Vale**: waits at the dock [ch 3 · 2]" in out
-    assert "Also around: Corvin Ashby, Nell Quarry" in out
+    assert "Also around" not in out and "Corvin Ashby" not in out.split("## Who is in play")[1]
     assert "so far" not in out
 
 
@@ -200,6 +201,11 @@ def split_blocks(out):
     recent, who = rest.split("## Who is in play\n\n")
     who = who.split("\n\n## Terms\n\n")[0]
     return whole.split("one line per scene\n\n")[1].rstrip("\n"), recent.rstrip("\n"), who
+
+
+def assert_no_header_twice(out):
+    headers = [line for line in out.splitlines() if line.startswith("#")]
+    assert len(headers) == len(set(headers)), headers
 
 
 def test_render_recap_whole_story_block_covers_only_the_sections_before_the_recent_ones():
@@ -250,7 +256,7 @@ def test_render_recap_cuts_event_bullets_oldest_section_first_and_keeps_the_whol
     assert "- **Hero**" in who
 
 
-def test_render_recap_drops_the_oldest_recent_scenes_when_summaries_alone_exceed_the_budget():
+def test_render_recap_drops_the_oldest_shortened_lines_when_even_those_exceed_the_budget():
     def sec(o):
         return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 120 + ".") for k in range(1, 6)]))
     recap = build_recap(None, [sec(o) for o in range(1, 6)], Position(6, 0))
@@ -258,24 +264,24 @@ def test_render_recap_drops_the_oldest_recent_scenes_when_summaries_alone_exceed
     whole, recent, _ = split_blocks(out)
     assert len(recent) <= RECAP_RECENT_BUDGET and len(whole) <= RECAP_WHOLE_BUDGET
     assert "S5k5 " in recent and "S3k1 " not in recent and "### ch 3" not in recent
-    assert whole.strip() and "### ch 2" in whole and "### ch 3" in whole
+    assert "### ch 2" in whole and "### ch 3" not in whole
+    assert_no_header_twice(out)
 
 
-def test_render_recap_hands_the_scenes_the_recent_block_drops_to_the_whole_story_block():
+def test_render_recap_shortens_the_oldest_recent_scenes_under_their_own_header():
     def sec(o):
-        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 100 + ".") for k in range(1, 6)]))
+        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} opens. " + "word " * 100 + ".", pov="Pat")
+                                                  for k in range(1, 6)]))
     recap = build_recap(None, [sec(o) for o in range(1, 7)], Position(7, 0))
-    whole, recent, _ = split_blocks(render_recap(recap, "Up to ch 7 · scene 0:"))
+    out = render_recap(recap, "Up to ch 7 · scene 0:")
+    whole, recent, _ = split_blocks(out)
     assert len(recent) <= RECAP_RECENT_BUDGET and len(whole) <= RECAP_WHOLE_BUDGET
-    dropped = [(o, k) for o in (4, 5, 6) for k in range(1, 6) if f"S{o}k{k} " not in recent]
-    assert dropped
-    for o in {o for o, _ in dropped}:
-        first = min(k for oo, k in dropped if oo == o)
-        assert f"### ch {o}" in whole and f"S{o}k{first} " in whole
-    assert all(f"S{o}k{k} " in whole or f"S{o}k{k} " in recent for o in (4, 5, 6) for k in range(1, 6)) \
-        or whole.endswith(EARLIER_NOTE)
-    assert whole.index("### ch 3") < whole.index(f"### ch {dropped[0][0]}")
-    assert "S7" not in whole + recent
+    assert "- [ch 4 · 1] S4k1 opens.\n" in recent and "S4k1 opens. word" not in recent
+    assert "- [ch 6 · 5] (pov: Pat) S6k5 opens. word" in recent
+    assert all(f"S{o}k{k} " in recent for o in (4, 5, 6) for k in range(1, 6))
+    assert all(f"S{o}k" not in whole for o in (4, 5, 6)) and "### ch 3" in whole
+    assert "S7" not in out
+    assert_no_header_twice(out)
 
 
 # --- terms ---

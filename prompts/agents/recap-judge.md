@@ -103,14 +103,13 @@ Up to ch 4 · scene 1:
 
 - **Marta** (also: the key-keeper): keeps the water-tower key [ch 4 · 1]
 - **Kell**: a grey-coated man who wants the key [ch 3 · 1]
-Also around: Old Bren
 later:
 - ch 4 · 2: Kell steals the key while the town crowds the tower.
 - ch 5 · 1: The guards learn that Kell is Tobin, Marta's lost brother.
 recap:
 Up to ch 4 · scene 1:
 Marta took over the water-tower key from her uncle [ch 1 · 1], and a grey-coated man began watching the tower [ch 1 · 2]. The guards call him Kell [ch 2 · 1]. Kell offered Marta silver for the key; she refused [ch 3 · 1] and hid it in the well-house [ch 3 · 2]. Now a drought has emptied the cistern, and Marta has opened the tower at noon [ch 4 · 1].
-Marta, the key-keeper, holds the key [ch 4 · 1]; Kell still wants it [ch 3 · 1]. Also around: Old Bren.
+Marta, the key-keeper, holds the key [ch 4 · 1]; Kell still wants it [ch 3 · 1].
 ```
 
 gets this reply:

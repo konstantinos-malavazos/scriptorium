@@ -7,7 +7,8 @@ import pytest
 
 from core.brief import Position
 from core.cut import (FALLBACK, MORE_NOTE, READ_TERMS_ROOM, build_cut, check_answer, citations, cut_dir, main,
-                      main_scheme_first, parse_position, position_line, read_cut, resolve_section, scheme_line)
+                      main_scheme_first, parse_position, position_line, read_cut, resolve_section, scheme_line,
+                      strip_citations)
 from core.extract import run
 from core.reader import move_to
 from core.split import load_approved
@@ -341,6 +342,30 @@ def test_citations_are_parsed_as_section_and_scene():
     answer = f"{LINE}\nIlse [ch 3 · 1], Orrin [Cast], the glass [§12 · 3] and [ch 6 · x] [ch 6 ·2]."
     assert citations(answer) == [("ch 3", 1), ("Cast", None), ("§12", 3), ("ch 6 · x", None), ("ch 6 ·2", None)]
     assert citations(f"{LINE}\n{FALLBACK}") == []
+
+
+def test_strip_citations_removes_every_tag_and_tidies_the_spacing():
+    draft = (f"{LINE}\n"
+             "Ilse sells rope [ch 3 · 1], and Orrin waits [ch 3 · 2] [Cast].\n"
+             "\n"
+             "[ch 1 · 1] Tamsin crosses  the bridge (she runs [ch 1 · 1]) ; then rests [§12 · 3] !   \n"
+             "  indented [ch 2 · 1] line\n")
+    assert strip_citations(draft) == (f"{LINE}\n"
+                                      "Ilse sells rope, and Orrin waits.\n"
+                                      "\n"
+                                      "Tamsin crosses the bridge (she runs); then rests!\n"
+                                      "  indented line\n")
+
+
+def test_strip_citations_keeps_the_position_line_and_text_with_no_tags_as_it_is():
+    text = f"{LINE}\nNothing to strip here.\nOr here."
+    assert strip_citations(text) == text
+    assert strip_citations(f"{LINE}\n{FALLBACK}") == f"{LINE}\n{FALLBACK}"
+
+
+def test_strip_citations_leaves_a_stray_bracket_for_the_caller_to_find():
+    assert strip_citations("a [ch 1 · 1] b [open") == "a b [open"
+    assert "]" in strip_citations("closed] here")
 
 
 def test_read_cut_opens_with_the_position_line_and_keeps_only_what_matches(data):

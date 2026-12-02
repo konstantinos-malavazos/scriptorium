@@ -20,7 +20,9 @@ leaves the exit code as it was.
 
 recap (inside the gateway container) does the same for the current recap step of core.evaluate:
 it says "refresh me", then "yes" to the bot's position check, in one session, saves the last
-reply as the recap and writes the fence record to eval/recap-fence/. Exit codes as ask.
+reply as the posted recap and the stdin of the session's last `bot.discuss check --recap` call
+as its checked draft (empty when there is none or the transcript will not read), and writes
+the fence record to eval/recap-fence/. Exit codes as ask.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` probe without flagging it (`"probe": true` on the call, `probes` in
@@ -377,6 +379,30 @@ def tool_calls(events: list[dict]) -> list[dict]:
     return calls
 
 
+def checked_draft(calls: list[dict]) -> str | None:
+    """What the last `bot.discuss check --recap` shell call in `calls` had on stdin: the tagged
+    recap that `check` validated, read from its heredoc as bash would feed it. None when the
+    session made no such call."""
+    draft = None
+    for call in calls:
+        if call.get("tool") != "exec":
+            continue
+        first, *rest = str(call.get("command")).split("\n")
+        first = next((first.removesuffix("; " + e) for e in STATUS_ECHOES if first.endswith("; " + e)), first)
+        heredoc = HEREDOC.search(first)
+        if heredoc is None:
+            continue
+        words = first[:heredoc.start()].split()
+        if "--recap" not in words or not any(words[i:i + 2] == ["bot.discuss", "check"] for i in range(len(words))):
+            continue
+        if heredoc.group(1):
+            rest = [line.lstrip("\t") for line in rest]
+        delimiter = heredoc.group(3)
+        # With no terminator line bash feeds every line that follows, so the draft is all of them.
+        draft = "\n".join(rest[:rest.index(delimiter)] if delimiter in rest else rest)
+    return draft
+
+
 def agent_reply(stdout: str) -> str:
     """The reply text from `openclaw agent --json` (`result.payloads[].text`), "" when it has none."""
     try:
@@ -493,7 +519,14 @@ def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -
         reply = _say(run_dir, book, text, thread, session)
         if setup_reply(reply, book):
             return _setup_stop(rid, reply)
-    save_recap(run_dir, book, rid, reply)
+    try:
+        draft = checked_draft(tool_calls(session_events(session)))
+    except FenceUnreadable:
+        draft = None
+    if draft is None:
+        # An empty draft fails the cut check, so a recap whose draft cannot be found scores as failed.
+        print(f"{rid}: no check --recap draft found in the transcript; the draft is saved empty", file=sys.stderr)
+    save_recap(run_dir, book, rid, draft or "", reply)
     return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped")
 
 

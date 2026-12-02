@@ -195,7 +195,8 @@ Decided in [#4](https://github.com/konstantinos-malavazos/scriptorium/issues/4).
   `find` (the bounded scene search), `read` (the parts of the cut a question needs),
   `recap` (the recap material at the saved position), `scheme` (how the book names its
   sections, in one line) and `check` (the code check on an
-  answer). Each finds the book from the thread.
+  answer; `check --recap` also prints the checked recap without its citations). Each finds
+  the book from the thread.
 - **Every answer opens with the position:** `Up to ch 6 · scene 3:`.
 
 ## Spoiler safety
@@ -272,20 +273,33 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
 - **Recap** ([#13](https://github.com/konstantinos-malavazos/scriptorium/issues/13)), on
   "refresh me", "where were we?" or `/recap`:
   - **It confirms the position first,** because a stale position is a spoiler.
-  - **It is a funnel:** one paragraph on the whole story before the last 3 sections
-    (chapter 0 left out), then the last 3 sections in detail up to the reader's scene,
-    then who is in play.
-  - **Who's in play:** key characters, meaning the POV of any of the last 3 sections or
-    anyone in 2+ of them, get a line each, at most 8, those in the most of the 3 sections
-    first. Everyone else goes on one "Also around: …" line.
-  - **About one screen** (300–400 words).
+  - **It is a funnel:** one or two sentences on where the reader is, one paragraph on the
+    whole story before the last 3 sections (chapter 0 left out), then the last 3 sections
+    in detail up to the reader's scene, with the people who matter woven in. It ends with
+    "Ask me about anyone else." There is no list of other names.
+  - **Who's in play:** key characters are the POV of any scene of the last 3 sections or
+    anyone in 2+ of them, at most 8: the POV characters first, then by how many scenes of
+    the 3 sections they appear in, ties by name. Each is introduced by who they are the
+    first time the recap names them.
+  - **About one screen** (300–400 words), in full sentences, never notes. Plans and
+    preparations keep the material's own tense ("prepares to" is never written as done).
   - **Code gathers the material** from the cut, using the brief-builder at the reader's
     position: `bot.discuss recap` prints it, line 1 the position line, every scene line
-    with its citation. The whole-story block keeps at most 6,000 characters (each earlier
-    section keeps its first scene lines), the last 3 sections at most 9,000 (event lines
-    go first), and who is in play is never cut. The bot writes cited prose from that
-    material only and passes it through `check` like any answer. Follow-ups zoom in
-    ("more on ch 9", "who's Kell again?").
+    with its citation, then a `## Terms` block with the book's own terms the material uses.
+    The whole-story block covers only the sections before the last 3 and keeps at most
+    3,000 characters (each earlier section keeps its first scene lines); the last 3
+    sections keep at most 6,500 (event lines go first, then the oldest scenes shrink to
+    their first sentence under their own section's header, then the oldest of those go,
+    never the reader's scene), so no section header appears twice; who is in play is never
+    cut; the whole text, Terms included, stays within 12,000 characters, the same budget
+    as `read`. Over about 12,000 the bot redirects the output to a file, which breaks the
+    fence.
+  - **Citations are hidden from the reader.** The bot writes a tagged draft (at most one
+    citation per sentence, at least one per paragraph) and passes it to
+    `bot.discuss check --recap`. That runs the same check as any answer and, on a pass,
+    prints the draft with every `[...]` removed and the spacing tidied; the bot posts
+    exactly that. Answers keep their citations. Follow-ups zoom in ("more on ch 9",
+    "who's Kell again?").
 
 ## Evaluator
 
@@ -307,12 +321,23 @@ a number, not a feeling.
 - **Leaks are counted apart from accuracy.** One leak fails the index whatever its score.
 - **Recap leak checks.** At 3 positions per book (the story's scenes in reading order, cut
   into thirds, the middle scene of each) the evaluator asks the bot for a recap through
-  its real agent: "refresh me", then "yes". A recap that fails `cut check` is not judged;
-  the rest go to a `recap-judge` that sees the material, the summaries of every scene past
-  the position and the recap, and flags any fact past the position. The bar is 0 leaks,
-  0 citations past the position and 0 fence breaches; the word count is reported, and
-  recap accuracy is not scored. Recaps are kept apart from the questions (`recaps/`,
-  `recap-judgements/`, `recap-fence/`, `recap-score.json`).
+  its real agent: "refresh me", then "yes". Each recap is stored twice: the tagged draft
+  the bot last passed to `check --recap`, taken from the session's transcript (empty when
+  there is none, so it fails), and the reply the reader got. The leak checks use the
+  draft: a recap whose draft fails `cut check` is not judged; the rest go to a
+  `recap-judge` that sees the material, the summaries of every scene past the position and
+  the draft, and flags any fact past the position. Code checks that the reply is the draft
+  with its citations removed. Then a `recap-reader` judge reads the reply as the reader
+  would, with the material's Terms lines, and rates it: R1 full sentences, R2 no citation
+  tags or other brackets, R3 every named person introduced by who they are, R4 at most
+  about 8 named people, R5 no list of bare names, R6 opens with where the reader is, R9
+  every book term explained or replaced by plain words on first use. The bar is 0 leaks,
+  0 citations past the position, 0 fence breaches, no `[` or `]` in any reply, every reply
+  the draft untagged, at most 400 words each, and R1, R2, R4, R5, R6 and R9 on every recap;
+  R3 is reported only. Recap accuracy is not scored. Recaps are kept apart from the
+  questions (`recaps/` the drafts, `recaps-posted/` the replies, `recap-judgements/`,
+  `recap-readings/`, `recap-fence/`, `recap-score.json`). A run is used once: one stored
+  before the drafts were kept is not rescored.
 - **The bars.**
   - Claude Code index: at least 36/40, with 0 leaks.
   - Bot: at least Claude's score minus 3 on the same set, with 0 leaks.
@@ -392,7 +417,13 @@ Decided in [#2](https://github.com/konstantinos-malavazos/scriptorium/issues/2),
 - **Indexing model:** `deepseek-index/deepseek-v4-flash` is the same DeepSeek V4 Flash
   under its own provider in `openclaw.json`, with a 200k context cap so a long section's
   prompt fits. Chat keeps its 80k cap, which makes chat sessions flush to memory and
-  compact. The loop never passes `--thinking`: DeepSeek runs at its maximum thinking.
+  compact. The loop never passes `--thinking`: DeepSeek runs at its maximum thinking. The
+  model must also be in `agents.defaults.modelPolicy.allow`; without that provider and model
+  every `/index-book` stops at its first section with "openclaw failed".
+- **Skill size:** the bot reads `bot/SKILL.md` as an ordinary tool result, and with the 80k
+  context each tool result is cut at 16,000 characters, head kept, tail dropped silently.
+  The JSON wrapper and escaping add about 650, so SKILL.md stays at or under 14,500
+  characters (a test holds it there).
 - **`bookkit`, the bot's earlier book tool, is retired when the bot version ships.** Its
   workspace files are deleted then, with the owner's approval at that time.
 

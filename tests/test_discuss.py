@@ -343,6 +343,49 @@ def test_check_needs_a_position(data, capsys, monkeypatch):
     assert check(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
 
 
+def check_recap(data, capsys, monkeypatch, recap):
+    monkeypatch.setattr("sys.stdin", io.StringIO(recap))
+    return say(data, capsys, "check", "--recap")
+
+
+def test_check_recap_prints_the_checked_recap_with_its_citations_removed(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    recap = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far bank "
+             "[ch 2 · 1], watching the river.\n\nAsk me about anyone else.\n")
+    code, out, err = check_recap(data, capsys, monkeypatch, recap)
+    assert (code, err) == (0, "")
+    assert out == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge. She waits on the far bank, "
+                   "watching the river.\n\nAsk me about anyone else.")
+
+
+@pytest.mark.parametrize("recap", ["Up to ch 2 · scene 1:\nIlse sells rope [ch 3 · 1].",
+                                   "Up to ch 3 · scene 1:\nTamsin crossed [ch 1 · 1].",
+                                   "Up to ch 2 · scene 1:\nTamsin crossed a bridge.",
+                                   "Up to ch 2 · scene 1:\nAn old ferryman [ch 1 · 1]. He isn't named here.\n"])
+def test_check_recap_fails_what_check_fails_and_prints_nothing(data, capsys, monkeypatch, recap):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    assert check(data, capsys, monkeypatch, recap)[0] == 1
+    code, out, err = check_recap(data, capsys, monkeypatch, recap)
+    assert (code, out) == (1, "") and err.strip()
+
+
+@pytest.mark.parametrize("stray", ["the [bridge", "the bridge]"])
+def test_check_recap_fails_a_bracket_left_after_the_citations_go(data, capsys, monkeypatch, stray):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    recap = f"Up to ch 2 · scene 1:\nTamsin Rook crossed {stray} [ch 1 · 1].\n"
+    code, out, err = check_recap(data, capsys, monkeypatch, recap)
+    assert (code, out) == (1, "") and "bracket" in err
+
+
+def test_check_without_recap_still_prints_ok_for_the_same_text(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    assert check(data, capsys, monkeypatch, "Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1].\n")[:2] == (0, "ok")
+
+
+def test_check_recap_needs_a_position(data, capsys, monkeypatch):
+    assert check_recap(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
+
+
 # --- the skill ---
 
 def test_the_skill_runs_only_the_bot_scripts_and_keeps_the_books_channel_rule():
@@ -386,7 +429,7 @@ def test_the_skill_relays_only_the_last_line_a_script_printed():
 
 def test_the_skill_answers_from_what_read_printed_and_keeps_the_one_fallback_word_for_word():
     flat = " ".join(SKILL.read_text(encoding="utf-8").split())
-    answering = flat.split("### Answering")[1].split("## Setup")[0]
+    answering = flat.split("### Answering")[1]
     assert "answer from whatever the output holds that bears on the question" in answering
     assert "and stop after what you can cite: say nothing about what is missing" in answering
     assert f"only when the output holds nothing on the question, the whole answer after line 1 is exactly `{FALLBACK}`" in answering
@@ -405,8 +448,8 @@ def test_the_skill_answers_from_what_read_printed_and_keeps_the_one_fallback_wor
 def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
     text = SKILL.read_text(encoding="utf-8")
     flat = " ".join(text.split())
-    assert '| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap`, then `check` |' in flat
-    recapping = flat.split("### Recapping")[1].split("## Setup")[0]
+    assert '| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap`, then `check --recap` |' in flat
+    recapping = flat.split("### Recapping")[1]
     assert '"Last time: <section> · scene <k> — still there?"' in recapping
     assert re.search(r"python3 -m bot\.discuss recap --thread ", text)
     assert "line 1 is exactly the first line `recap` printed" in recapping
@@ -416,10 +459,33 @@ def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
     assert "story so far" not in flat.casefold()
 
 
+def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printed():
+    text = SKILL.read_text(encoding="utf-8")
+    recapping = " ".join(text.split("### Recapping")[1].split())
+    assert "full sentences in short paragraphs, never notes or fragments" in recapping
+    assert "open with one or two sentences on where the reader is" in recapping
+    assert "introduce each one by who they are the first time you name them" in recapping
+    assert "Name at most about eight people, and never write a list of bare names (no \"Also around\" line)" in recapping
+    assert ("keep the output's own tense for plans and preparations: where it says someone \"prepares to\", "
+            "\"plans to\" or \"means to\" do something, write it the same way; never turn it into a done act") in recapping
+    assert "at most one per sentence, at its end, and at least one in every paragraph but the closing line" in recapping
+    assert 'end with the line "Ask me about anyone else."' in recapping
+    assert "Post exactly what it printed, every line but the `EXIT:` line, and nothing else" in recapping
+    assert "never post the recap you wrote with its citations" in recapping
+    assert re.search(r"python3 -m bot\.discuss check --recap --thread .* <<'ANSWER'$", text, re.MULTILINE)
+    assert "Also around:" not in recapping
+
+
+def test_the_skill_runs_one_command_per_exec_call_and_never_the_terminal_tool():
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split("## /index-book")[0].split())
+    assert ("Run each command exactly as written here, one per exec call; never put two `python3 -m` commands "
+            "in one call or add any other command; never call `terminal`.") in flat
+
+
 def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
     flat = " ".join(SKILL.read_text(encoding="utf-8").split())
     answering = flat.split("### Answering")[1].split("### Recapping")[0]
-    recapping = flat.split("### Recapping")[1].split("## Setup")[0]
+    recapping = flat.split("### Recapping")[1]
     first_use = "The first time the answer uses one of the book's own terms"
     assert first_use in answering
     assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
@@ -480,6 +546,12 @@ def test_the_skill_sends_the_answer_to_check_only_through_the_quoted_heredoc():
     flat = " ".join(SKILL.read_text(encoding="utf-8").split())
     assert ("The answer reaches `check` only through this quoted heredoc: never through `printf`, "
             "`echo … | base64 -d`, any other pipe or a temporary file.") in flat
+
+
+def test_the_skill_fits_in_one_tool_result():
+    # The bot reads SKILL.md as one tool result, cut silently at 16,000 characters; the JSON
+    # wrapper and escaping add about 650, so the tail rules would be lost above this.
+    assert len(SKILL.read_text(encoding="utf-8")) <= 14_500
 
 
 def quoted(text: str) -> str:

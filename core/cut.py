@@ -44,6 +44,9 @@ _NUMBERED_LABEL = re.compile(r"(ch |§)(\d+)")
 _NUMBER_FORM = re.compile(r"(?:(chapter|ch\.?)|(section|§))?\s*(\d+)")
 _EDGE_PUNCTUATION = ".,:;!?\"'“”‘’"
 _CITATION = re.compile(r"\[([^\[\]]*)\]")
+_CITATION_WITH_SPACE = re.compile(r"[ \t]*\[[^\[\]]*\]")
+_SPACE_BEFORE_CLOSE = re.compile(r"[ \t]+([,.;:!?)])")
+_SPACE_RUN = re.compile(r"[ \t]{2,}")
 _WORD = re.compile(r"[^\W_]+")
 _STOPWORDS = frozenset("""
     the and for are but not you all any can had has her him his how its may our out she
@@ -317,6 +320,24 @@ def citations(answer: str) -> list[tuple[str, int | None]]:
         else:
             out.append((cited, None))
     return out
+
+
+def strip_citations(text: str) -> str:
+    """`text` with every `[...]` removed and the spacing tidied, as a checked recap is posted.
+
+    Each bracket goes with the spaces before it, a space left before `, . ; : ! ? )` is
+    dropped, runs of spaces inside a line collapse to one and line ends are stripped; a
+    line's own indent and every line break, line 1 included, are kept. A stray `[` or `]`
+    that is not part of a pair stays. Nothing is checked against a book.
+    """
+    out = []
+    for line in text.split("\n"):
+        body = line.lstrip()
+        body = _CITATION_WITH_SPACE.sub("", body).lstrip()
+        body = _SPACE_BEFORE_CLOSE.sub(r"\1", body)
+        body = _SPACE_RUN.sub(" ", body).rstrip()
+        out.append(line[:len(line) - len(line.lstrip())] + body if body else "")
+    return "\n".join(out)
 
 
 def _content_words(text: str) -> set[str]:

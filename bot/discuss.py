@@ -8,11 +8,12 @@
     find '<description>' [--within <section> | --upto <section or N%>]
     read [<key word> ...] [--section <section>]
     recap                                      the material for a recap at the saved position
-    check                                      the answer on stdin
+    check [--recap]                            the answer on stdin; with --recap, a recap
 
 The book is the one threads.json records for the thread id or, failing that, the one whose
-thread name matches. Exit codes: 0 use the output; 1 (check) the answer failed, one error per
-line on stderr; 2 with NOT_A_BOOK_THREAD_LINE on stdout, not a book thread (never under the
+thread name matches. Exit codes: 0 use the output (check prints `ok`, or with --recap the
+recap with every citation removed, which is what the reader gets); 1 (check) the answer
+failed, one error per line on stderr; 2 with NOT_A_BOOK_THREAD_LINE on stdout, not a book thread (never under the
 books channel); 3 reply with the printed line word for word and stop. A mistyped command,
 --help and an index that cannot be read all exit 3.
 """
@@ -25,7 +26,7 @@ from typing import NoReturn
 from bot import openclaw
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE, book_thread, read_threads
 from core.brief import Position, build_recap, render_recap
-from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut, scheme_line
+from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut, scheme_line, strip_citations
 from core.extract import read_outputs
 from core.reader import (bare_section, find_scenes, fresh_cut, limit_order, move_to, relation, saved_position,
                          section_edge)
@@ -159,11 +160,15 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         print(NO_POSITION_LINE)
         return 3
     errors = check_answer(answer, load_approved(data_dir, book), pos) + _hedges(answer)
+    posted = strip_citations(answer).strip()
+    if args.recap and ("[" in posted or "]" in posted):
+        errors.append("a square bracket is left once the citations go: use brackets only for citations")
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
         return 1
-    print("ok")
+    # A recap is posted without its citations; an answer keeps them, so only `ok` is printed.
+    print(posted if args.recap else "ok")
     return 0
 
 
@@ -230,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     p_read.set_defaults(run=_read)
     sub.add_parser("recap", parents=[common], help="the material for a recap at the saved position").set_defaults(run=_recap)
     sub.add_parser("scheme", parents=[common], help="how this book names its sections").set_defaults(run=_scheme)
-    sub.add_parser("check", parents=[common], help="check an answer on stdin").set_defaults(run=_check)
+    p_check = sub.add_parser("check", parents=[common], help="check an answer on stdin")
+    p_check.add_argument("--recap", action="store_true", help="a recap: on a pass, print it with its citations removed")
+    p_check.set_defaults(run=_check)
     try:
         args = parser.parse_args(argv)
         books = args.parent == openclaw.BOOKS_CHANNEL_ID

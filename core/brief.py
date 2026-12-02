@@ -87,13 +87,13 @@ def build_brief(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
 
 def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], upto: Position,
                 chapter0_labels: Sequence[str] = ()) -> dict:
-    """{summaries, recent, key, also, terms}: the material a recap at `upto` is written from.
+    """{summaries, recent, key, terms}: the material a recap at `upto` is written from.
 
     `summaries` is every story section behind `upto` (chapter 0 left out); `recent` the last
     RECENT_SECTIONS of them in detail. `key` holds the brief's character entries for at most
     RECAP_KEY_MAX people who are the pov of a scene in `recent` or appear in 2+ of its
-    sections, ranked by how many of those sections they appear in (a pov counts as appearing),
-    ties by casefolded name then name; `also` every other name in `recent`, sorted.
+    sections: those povs first, then by how many scenes of `recent` they appear in (a pov
+    counts as appearing), ties by casefolded name then name.
 
     `terms` is every term behind `upto` as {term, meaning, tag}: the last distinct meaning
     (term identity is casefolded, the latest spelling shown) with the tag of the scene that
@@ -109,18 +109,23 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
                           for s in scenes]}
               for label, scenes in story[-RECENT_SECTIONS:]]
 
+    def names_in(scenes: list[dict]) -> set[str]:
+        return {c["name"] for s in scenes for c in s["characters"]} | {s["pov"] for s in scenes if s["pov"]}
+
     povs = {s["pov"] for _, scenes in story[-RECENT_SECTIONS:] for s in scenes if s["pov"]}
     sections_of: dict[str, int] = {}
+    scenes_of: dict[str, int] = {}
     for _, scenes in story[-RECENT_SECTIONS:]:
-        names = {c["name"] for s in scenes for c in s["characters"]} | {s["pov"] for s in scenes if s["pov"]}
-        for name in names:
+        for name in names_in(scenes):
             sections_of[name] = sections_of.get(name, 0) + 1
+        for s in scenes:
+            for name in names_in([s]):
+                scenes_of[name] = scenes_of.get(name, 0) + 1
     characters = build_brief(chapter0, sections, upto)["characters"]
     eligible = [c for c in characters if c["name"] in povs or sections_of.get(c["name"], 0) >= 2]
-    key = sorted(eligible, key=lambda c: (-sections_of.get(c["name"], 0), c["name"].casefold(), c["name"]))
+    key = sorted(eligible, key=lambda c: (c["name"] not in povs, -scenes_of.get(c["name"], 0),
+                                          c["name"].casefold(), c["name"]))
     key = key[:RECAP_KEY_MAX]
-    keyed = {c["name"] for c in key}
-    also = sorted((n for n in sections_of if n not in keyed), key=lambda n: (n.casefold(), n))
 
     terms: dict[str, dict] = {}
     for label, scenes, is_chapter0 in included:
@@ -134,7 +139,7 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
                     terms[t["term"].casefold()] = {"term": t["term"], "meaning": t["meaning"], "tag": tag}
                 else:
                     entry["term"] = t["term"]
-    return {"summaries": summaries, "recent": recent, "key": key, "also": also,
+    return {"summaries": summaries, "recent": recent, "key": key,
             "terms": [terms[k] for k in sorted(terms)]}
 
 
@@ -256,14 +261,15 @@ def _earlier_block(summaries: list[dict]) -> str:
 def render_recap(recap: dict, position_line: str) -> str:
     """The recap material as text the bot writes from: `position_line` first, then the whole
     story (first sentence per scene), the recent sections in full and who is in play. Every
-    scene line carries its citation.
+    scene line carries its citation, and no section header appears twice.
 
-    Each block has its own budget. The whole-story block covers the sections before the
-    recent ones, then the scenes the recent block dropped (under their own section header),
-    and is trimmed by _earlier_block to RECAP_WHOLE_BUDGET. The recent block
+    Each block has its own budget. The whole-story block covers only the sections before the
+    recent ones and is trimmed by _earlier_block to RECAP_WHOLE_BUDGET. The recent block
     (RECAP_RECENT_BUDGET) drops the event bullets of its oldest section first; once every
-    event is gone it drops the oldest scenes, but always keeps the last one. Who is in play
-    is never cut.
+    event is gone it shortens its oldest scenes to their first sentence (cited, no pov),
+    still under their own section header; if even that is over, it drops the oldest
+    shortened lines, but always keeps the last scene. A section left with no line loses its
+    header. Who is in play is never cut.
 
     Last comes `## Terms`: each of recap["terms"] that appears (terms_in) in the recent
     block, who is in play or the whole-story block, in that order of priority, given what
@@ -271,13 +277,17 @@ def render_recap(recap: dict, position_line: str) -> str:
     from the end. With no "terms" key, or none that appears or fits, there is no such block.
     """
 
-    def recent_block(events_from: int, scenes_dropped: int) -> str:
+    def recent_block(events_from: int, shortened: int, dropped: int) -> str:
         sections = []
+        n = 0
         for i, r in enumerate(recap["recent"]):
             lines = []
             for c in r["scenes"]:
-                if scenes_dropped > 0:
-                    scenes_dropped -= 1
+                n += 1
+                if n <= dropped:
+                    continue
+                if n <= shortened:
+                    lines.append(f"- {_cite(r['section'], c['scene'])} {_first_sentence(c['summary'])}")
                     continue
                 pov = f"(pov: {c['pov']}) " if c["pov"] else ""
                 lines.append(f"- {_cite(r['section'], c['scene'])} {pov}{c['summary']}")
@@ -287,27 +297,21 @@ def render_recap(recap: dict, position_line: str) -> str:
                 sections.append(f"### {r['section']}\n\n" + "\n".join(lines))
         return "\n\n".join(sections)
 
+    sections_in = len(recap["recent"])
     scene_count = sum(len(r["scenes"]) for r in recap["recent"])
-    attempts = [(i, 0) for i in range(len(recap["recent"]) + 1)]
-    attempts += [(len(recap["recent"]), n) for n in range(1, scene_count)]
+    all_but_last = max(scene_count - 1, 0)
+    attempts = [(i, 0, 0) for i in range(sections_in + 1)]
+    attempts += [(sections_in, n, 0) for n in range(1, scene_count)]
+    attempts += [(sections_in, all_but_last, d) for d in range(1, scene_count)]
     chosen = next((a for a in attempts if len(recent_block(*a)) <= RECAP_RECENT_BUDGET),
-                  (len(recap["recent"]), max(scene_count - 1, 0)))
+                  (sections_in, all_but_last, all_but_last))
     recent = recent_block(*chosen)
-
-    left, handed = chosen[1], []
-    for r in recap["recent"]:
-        gone = r["scenes"][:left]
-        left -= len(gone)
-        if gone:
-            handed.append({"section": r["section"], "scenes": gone})
-    whole = _earlier_block(recap["summaries"][:len(recap["summaries"]) - len(recap["recent"])] + handed)
+    whole = _earlier_block(recap["summaries"][:len(recap["summaries"]) - sections_in])
 
     who = []
     for c in recap["key"]:
         aka = f" (also: {', '.join(c['aka'])})" if c["aka"] else ""
         who.append(f"- **{c['name']}**{aka}: {c['line']} {_cite_seen(c['seen'])}")
-    if recap["also"]:
-        who.append(f"Also around: {', '.join(recap['also'])}")
 
     parts = [position_line,
              "## The whole story, one line per scene\n\n" + whole,
