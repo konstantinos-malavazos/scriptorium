@@ -416,6 +416,19 @@ def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
     assert "story so far" not in flat.casefold()
 
 
+def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
+    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
+    answering = flat.split("### Answering")[1].split("### Recapping")[0]
+    recapping = flat.split("### Recapping")[1].split("## Setup")[0]
+    first_use = "The first time the answer uses one of the book's own terms"
+    assert first_use in answering
+    assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
+    assert "never explain a term those parts do not hold" in answering
+    assert "the first time the recap uses one of the book's own terms" in recapping
+    assert "taken only from the `## Terms` block of what `recap` printed" in recapping
+    assert "never explain a term that block does not hold" in recapping
+
+
 def test_the_skill_keeps_start_and_end_for_a_whole_section_and_sends_a_part_to_set_or_find():
     flat = " ".join(SKILL.read_text(encoding="utf-8").split())
     assert ("| in the same message, they just started / finished that section itself" in flat

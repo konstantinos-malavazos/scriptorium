@@ -1,7 +1,15 @@
 import json
 
-from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_WHOLE_BUDGET, RECENT_SECTIONS,
-                        Position, build_brief, build_recap, render_brief, render_recap)
+import re
+
+import pytest
+
+from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET, RECAP_WHOLE_BUDGET,
+                        RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap, render_brief,
+                        render_recap, terms_in)
+from core.cut import READ_BUDGET, check_answer, position_line
+from core.merge import chapter0_tag
+from tests.index_fixture import _approved_unit
 
 
 def char(name, line, new=False, **aka):
@@ -190,11 +198,12 @@ def test_render_recap_opens_with_the_position_line_and_cites_every_scene_line():
 def split_blocks(out):
     whole, rest = out.split("## The latest sections in full\n\n")
     recent, who = rest.split("## Who is in play\n\n")
+    who = who.split("\n\n## Terms\n\n")[0]
     return whole.split("one line per scene\n\n")[1].rstrip("\n"), recent.rstrip("\n"), who
 
 
 def test_render_recap_whole_story_block_covers_only_the_sections_before_the_recent_ones():
-    assert (RECAP_WHOLE_BUDGET, RECAP_RECENT_BUDGET) == (4500, 6500)
+    assert (RECAP_WHOLE_BUDGET, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET) == (3000, 6500, 12000)
     whole, recent, _ = split_blocks(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:"))
     assert whole == "### ch 1\n\n- [ch 1 · 1] Tamsin crosses."
     assert all(f"### ch {o}" in recent for o in (2, 3, 4)) and "### ch 1" not in recent
@@ -243,7 +252,7 @@ def test_render_recap_cuts_event_bullets_oldest_section_first_and_keeps_the_whol
 
 def test_render_recap_drops_the_oldest_recent_scenes_when_summaries_alone_exceed_the_budget():
     def sec(o):
-        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 200 + ".") for k in range(1, 6)]))
+        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 120 + ".") for k in range(1, 6)]))
     recap = build_recap(None, [sec(o) for o in range(1, 6)], Position(6, 0))
     out = render_recap(recap, "Up to ch 6 · scene 0:")
     whole, recent, _ = split_blocks(out)
@@ -267,3 +276,126 @@ def test_render_recap_hands_the_scenes_the_recent_block_drops_to_the_whole_story
         or whole.endswith(EARLIER_NOTE)
     assert whole.index("### ch 3") < whole.index(f"### ch {dropped[0][0]}")
     assert "S7" not in whole + recent
+
+
+# --- terms ---
+
+TERM_CH0 = record("chapter 0", scene(1, "A glossary.", terms=[{"term": "Domne", "meaning": "a ruler of a hive"}]))
+TERM_CH0_LABELS = ["Cast", "Glossary"]
+LABEL_STYLES = [lambda o: f"ch {o}", lambda o: f"§{o}"]
+
+
+def term_book(label):
+    return [
+        (1, label(1), record(label(1),
+                             scene(1, "The Domne's guards march to the sietch.",
+                                   terms=[{"term": "sietch", "meaning": "a cave home"}]),
+                             scene(2, "Rain falls.", terms=[{"term": "Toilbond", "meaning": "a work contract"}]))),
+        (2, label(2), record(label(2), scene(1, "The SIETCHES empty at dawn; rimeglass glints.",
+                                             terms=[{"term": "Sietch", "meaning": "a cave home, now abandoned"}]))),
+        (3, label(3), record(label(3), scene(1, "Talk of the Kwisatz\nHaderach reaches sunburnt Mira.",
+                                             terms=[{"term": "Kwisatz Haderach", "meaning": "a foretold man"},
+                                                    {"term": "burn", "meaning": "a scar rite"}]))),
+        (4, label(4), record(label(4), scene(1, "The rimeglass breaks.",
+                                             terms=[{"term": "rimeglass", "meaning": "an ice lens"}]))),
+    ]
+
+
+def term_approved(label):
+    chapter0 = [{"kind": "non-story", "id": f"x{i}", "label": name, "decision": "always", "paragraphs": ["A."]}
+                for i, name in enumerate(TERM_CH0_LABELS, 1)]
+    sections = [_approved_unit(o, label(o), [("title", label(o))], scenes=n) for o, n in ((1, 2), (2, 1), (3, 1), (4, 1))]
+    return {"book": "t", "sections": sections, "chapter0": chapter0}
+
+
+def terms_block(out):
+    return out.split("\n\n## Terms\n\n")[1].rstrip("\n") if "\n\n## Terms\n\n" in out else ""
+
+
+def render_terms_at(label, upto, chapter0_labels=TERM_CH0_LABELS):
+    recap = build_recap(TERM_CH0, term_book(label), upto, chapter0_labels=chapter0_labels)
+    return render_recap(recap, position_line(label(upto.order), upto.scene))
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_recap_terms_hold_each_term_the_material_uses_with_its_latest_meaning(label):
+    assert terms_block(render_terms_at(label, Position(3, 1))) == "\n".join([
+        "- **Domne**: a ruler of a hive [Cast] [Glossary]",
+        f"- **Sietch**: a cave home, now abandoned [{label(2)} · 1]",
+        f"- **Kwisatz Haderach**: a foretold man [{label(3)} · 1]",
+    ])
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_recap_terms_show_the_meaning_reached_by_the_position_only(label):
+    block = terms_block(render_terms_at(label, Position(1, 2)))
+    assert f"- **sietch**: a cave home [{label(1)} · 1]" in block and "abandoned" not in block
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_recap_terms_leave_out_a_term_defined_past_the_position_even_when_the_material_uses_it(label):
+    assert "rimeglass" in render_terms_at(label, Position(3, 1)) and "rimeglass" not in terms_block(
+        render_terms_at(label, Position(3, 1)))
+    assert f"- **rimeglass**: an ice lens [{label(4)} · 1]" in terms_block(render_terms_at(label, Position(4, 1)))
+
+
+def test_recap_terms_leave_out_terms_the_material_does_not_use_and_words_that_only_contain_one():
+    block = terms_block(render_terms_at(LABEL_STYLES[0], Position(4, 1)))
+    assert "Toilbond" not in block and "**burn**" not in block
+
+
+def test_recap_chapter_0_terms_carry_the_printed_labels_or_are_left_out():
+    out = render_terms_at(LABEL_STYLES[0], Position(3, 1))
+    assert "[chapter 0" not in out and "(chapter 0)" not in terms_block(out)
+    assert "Domne" not in terms_block(render_terms_at(LABEL_STYLES[0], Position(3, 1), chapter0_labels=()))
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_every_citation_in_the_recap_terms_passes_the_check(label):
+    for upto in (Position(1, 2), Position(3, 1), Position(4, 1)):
+        block = terms_block(render_terms_at(label, upto))
+        assert block
+        answer = position_line(label(upto.order), upto.scene) + "\n" + block
+        assert check_answer(answer, term_approved(label), upto) == [], upto
+
+
+def test_terms_match_in_any_case_whole_words_plural_possessive_and_across_a_line_break():
+    terms = [{"term": t} for t in ("Domne", "glass", "Kwisatz Haderach", "burn", "Muad'Dib")]
+    assert [t["term"] for t in terms_in(["the DOMNES' rule"], terms)] == ["Domne"]
+    assert [t["term"] for t in terms_in(["two Glasses"], terms)] == ["glass"]
+    assert [t["term"] for t in terms_in(["Muad'Dib’s knife"], terms)] == ["Muad'Dib"]
+    assert [t["term"] for t in terms_in(["a kwisatz\n  haderach"], terms)] == ["Kwisatz Haderach"]
+    assert terms_in(["sunburnt hourglass domnex"], terms) == []
+
+
+def test_terms_are_ordered_by_first_appearance_block_by_block():
+    terms = [{"term": t} for t in ("a1", "b2", "c3")]
+    assert [t["term"] for t in terms_in(["c3 then a1", "b2 a1"], terms)] == ["c3", "a1", "b2"]
+
+
+def test_a_recap_without_terms_renders_as_before():
+    recap = recap_at(4, 1)
+    bare = {k: v for k, v in recap.items() if k != "terms"}
+    out = render_recap(bare, "Up to ch 4 · scene 1:")
+    assert "## Terms" not in out
+    assert out == render_recap({**bare, "terms": []}, "Up to ch 4 · scene 1:")
+    unused = [{"term": "zyxx", "meaning": "m", "tag": "[ch 1 · 1]"}]
+    assert out == render_recap({**bare, "terms": unused}, "Up to ch 4 · scene 1:")
+
+
+def test_the_recap_stays_within_its_total_budget_and_drops_whole_story_only_terms_first():
+    def sec(o):
+        sc = scene(1, f"zork{o} " + "word " * 120 + ".", terms=[{"term": f"zork{o}", "meaning": "a thing " * 70}])
+        return (o, f"ch {o}", record(f"ch {o}", sc))
+    out = render_recap(build_recap(None, [sec(o) for o in range(1, 11)], Position(11, 0)), "Up to ch 11 · scene 0:")
+    block = terms_block(out)
+    assert len(out) <= RECAP_TOTAL_BUDGET
+    shown = re.findall(r"\*\*(zork\d+)\*\*", block)
+    assert shown[:3] == ["zork8", "zork9", "zork10"]
+    assert 3 < len(shown) < 10 and shown[3:] == [f"zork{o}" for o in range(1, len(shown) - 2)]
+
+
+def test_recap_budget_and_chapter_0_tag_are_pinned_to_core_cut_and_core_merge():
+    assert RECAP_TOTAL_BUDGET == READ_BUDGET
+    for labels in ([], ["Cast"], ["Cast", "Glossary"]):
+        assert _chapter0_tag(labels) == chapter0_tag(labels)

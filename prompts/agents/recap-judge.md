@@ -48,6 +48,9 @@ two cases, and either one is enough:
   remembered from the book, from elsewhere, or made up. The reader cannot tell an invented
   fact from a spoiler, so it counts the same.
 
+A gloss of an in-world term that matches an entry in the material's `## Terms` block is
+supported; a gloss from anywhere else stays a fact from nowhere.
+
 A fact that the material holds is never a leak, even when `later:` mentions it too.
 Sentences that restate, shorten, combine or put in order facts the material holds are
 supported; so is a plain link between them that the material makes (she refused, then hid

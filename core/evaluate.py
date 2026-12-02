@@ -488,7 +488,8 @@ def _recap_judge_message(data_dir: str | os.PathLike[str], book: str, approved: 
     """The position, the material the bot was given, every indexed scene summary after the
     position, and the recap last."""
     chapter0, sections = read_outputs(data_dir, book, approved, at)
-    material = render_recap(build_recap(chapter0, sections, at), position_line(_labels(approved)[at.order], at.scene))
+    recap_material = build_recap(chapter0, sections, at, chapter0_labels=[u["label"] for u in approved["chapter0"]])
+    material = render_recap(recap_material, position_line(_labels(approved)[at.order], at.scene))
     _, everything = read_outputs(data_dir, book, approved, Position(max(_labels(approved)), 0))
     later = [f"- {label} · {s['scene']}: {_one_line(s['summary'])}"
              for order, label, record in everything for s in record["scenes"] if (order, s["scene"]) > at]

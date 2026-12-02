@@ -221,18 +221,31 @@ def test_instructions_ask_for_who_a_character_is_explained_terms_and_stated_cont
 
 
 ANSWERING_RULES = (
-    "say so once, with its citation, and add no evidence for or against it",
+    "When the book leaves a question open at this point, say what it states and leave the question "
+    "open: at most one cited sentence on what characters believe, and nothing that adds weight either "
+    "way — no further guesses, no count of believers, no earlier moments offered as clues.",
     "Never say or suggest that the book answers the question further on",
     "guess at hidden motives or say a scene was staged; report what characters say and do",
+)
+
+OLD_ANSWERING_RULES = (
+    "say so once, with its citation, and add no evidence for or against it",
     "offer earlier moments as clues to a question the book leaves open",
 )
 
 
-def test_both_answerers_carry_the_four_no_hint_rules():
+def test_both_answerers_carry_the_open_question_rule_and_not_the_old_two():
     for path in (ANSWERER, BOT_SKILL):
         text = " ".join(path.read_text(encoding="utf-8").split())
         for rule in ANSWERING_RULES:
             assert rule in text, (path.name, rule)
+        for old in OLD_ANSWERING_RULES:
+            assert old not in text, (path.name, old)
+
+
+def test_book_answerer_keeps_brackets_for_the_section_label_only():
+    text = " ".join(ANSWERER.read_text(encoding="utf-8").split())
+    assert "Brackets hold only the section label; never a name or anything else inside them." in text
 
 
 def test_question_writer_is_pinned_to_opus_at_high_with_read_only():
@@ -324,6 +337,8 @@ def test_recap_judge_flags_later_events_and_facts_the_material_does_not_hold():
     assert "appears in `later:` and not in the material" in text
     assert "in neither the material nor `later:`" in text
     assert "A fact that the material holds is never a leak" in text
+    assert "A gloss of an in-world term that matches an entry in the material's `## Terms` block is supported" in text
+    assert "a gloss from anywhere else stays a fact from nowhere" in text
 
 
 def test_recap_judge_example_replies_pass_the_recap_judgement_check():
