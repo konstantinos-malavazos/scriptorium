@@ -179,8 +179,8 @@ of a question you asked the reader, ask it again.
 
    Read its output as printed; never redirect it to a file or rerun it to read it in pieces.
 
-4. Write the recap from the `recap` output alone, about 300 to 400 words, never from what
-   you know about the book. Write it to be read: full sentences in short paragraphs, never
+4. Write the recap from the `recap` output alone, 300 to 350 words, never over 400
+   (`check` counts them), never from what you know about the book. Write it to be read: full sentences in short paragraphs, never
    notes or fragments.
    - line 1 is exactly the first line `recap` printed, for example `Up to ch 6 · scene 3:`;
    - open with one or two sentences on where the reader is: the scene they reached and what

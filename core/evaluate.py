@@ -43,7 +43,7 @@ import re
 import sys
 from pathlib import Path
 
-from core.brief import Position, build_recap, render_recap
+from core.brief import RECAP_WORDS_MAX, Position, build_recap, recap_words, render_recap
 from core.cut import check_answer, citations, parse_position, position_line, strip_citations
 from core.extract import _write_text, read_outputs, slots
 from core.split import DEFAULT_DATA_DIR, SplitNotApproved, load_approved
@@ -71,7 +71,6 @@ RECAP_JUDGEMENT_FIELDS = ("leak", "reason")
 RECAP_READING_ITEMS = ("R1", "R2", "R3", "R4", "R5", "R6", "R9")
 RECAP_READING_FIELDS = (*RECAP_READING_ITEMS, "reason")
 RECAP_READING_BARS = ("R1", "R2", "R4", "R5", "R6", "R9")
-RECAP_WORDS_MAX = 400
 
 _ID = re.compile(r"[A-Za-z0-9_-]+\Z")
 _THIRDS = ("early", "middle", "late")
@@ -666,7 +665,7 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
             "breach": bool(json.loads(fence.read_text(encoding="utf-8"))["breach"]),
             "brackets": "[" in posted or "]" in posted,
             "posted_as_checked": _one_line(strip_citations(recap)) == _one_line(posted),
-            "words": len(posted.strip().partition("\n")[2].split()),
+            "words": recap_words(posted),
             "reading": json.loads(read.read_text(encoding="utf-8")) if read.exists() else None,
         })
     n = len(results)

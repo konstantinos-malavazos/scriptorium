@@ -12,6 +12,7 @@ from bot import discuss, openclaw
 from bot.discuss import (ASK_LIMIT_LINE, BROKEN_LINE, MATCHES_LINE, NO_MATCH_LINE, NO_POSITION_LINE, PAST_LINE,
                          USAGE_LINE, WHERE_IN_LINE)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
+from core.brief import RECAP_WORDS_MAX, recap_words
 from core.cut import FALLBACK
 from core.extract import run
 from core.reader import LIMIT_HINT, READER_FILE
@@ -418,6 +419,32 @@ def test_check_without_recap_still_prints_ok_for_the_same_text(data, capsys, mon
     assert check(data, capsys, monkeypatch, "Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1].\n")[:2] == (0, "ok")
 
 
+def long_recap(words: int) -> str:
+    """A recap `check --recap` otherwise passes, with `words` words after line 1 once its citations go."""
+    padding = " slowly" * (words - 22)
+    return (f"Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far "
+            f"bank [ch 2 · 1], watching the river{padding}.\n\nAsk me about anyone else.\n")
+
+
+def test_check_recap_fails_a_recap_over_400_words_and_gives_the_count(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    code, out, err = check_recap(data, capsys, monkeypatch, long_recap(401))
+    assert (code, out) == (1, "")
+    assert err.strip() == "the recap is 401 words after its first line: cut it to 400 or fewer"
+
+
+def test_check_recap_passes_a_recap_of_exactly_400_words(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    code, out, err = check_recap(data, capsys, monkeypatch, long_recap(400))
+    assert (code, err) == (0, "")
+    assert recap_words(out) == RECAP_WORDS_MAX
+
+
+def test_the_word_cap_leaves_answers_alone(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    assert check(data, capsys, monkeypatch, long_recap(401))[:2] == (0, "ok")
+
+
 def test_check_recap_needs_a_position(data, capsys, monkeypatch):
     assert check_recap(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
 
@@ -489,7 +516,7 @@ def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
     assert '"Last time: <section> · scene <k> — still there?"' in recapping
     assert re.search(r"python3 -m bot\.discuss recap --thread ", text)
     assert "line 1 is exactly the first line `recap` printed" in recapping
-    assert "about 300 to 400 words" in recapping and "never write `[chapter 0]`" in recapping
+    assert "300 to 350 words, never over 400 (`check` counts them)" in recapping and "never write `[chapter 0]`" in recapping
     assert "never list the book's sections" in recapping
     assert "`place 'ch 9'`" in recapping and "`read --section" in recapping and "`read 'Kell'`" in recapping
     assert "story so far" not in flat.casefold()

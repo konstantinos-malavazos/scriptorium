@@ -4,9 +4,11 @@ import re
 
 import pytest
 
+import core.evaluate
 from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET, RECAP_WHOLE_BUDGET,
-                        RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap, listed_terms,
-                        render_brief, render_recap, stray_names, terms_in, unglossed_terms)
+                        RECAP_WORDS_MAX, RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap,
+                        listed_terms, recap_words, render_brief, render_recap, stray_names, terms_in,
+                        unglossed_terms)
 from core.cut import READ_BUDGET, check_answer, position_line
 from core.evaluate import _recap_reader_message
 from core.merge import chapter0_tag
@@ -143,6 +145,24 @@ def test_recap_key_characters_are_recent_povs_own_scene_people_or_in_two_recent_
     assert [r["section"] for r in recap["recent"]] == ["ch 2", "ch 3", "ch 4"]
     assert [c["name"] for c in recap["key"]] == ["Nell Quarry", "Ilse Marrow", "Orrin Vale"]
     assert sorted(recap) == ["key", "recent", "summaries", "terms"]
+
+
+@pytest.mark.parametrize("words", [0, 400, 401])
+def test_recap_words_counts_the_words_after_the_first_line_closing_line_included(words):
+    posted = "\n  Up to ch 1 · scene 2: three words here\n" + "word " * (words - 1) + ("end.\n" if words else "")
+    assert RECAP_WORDS_MAX == 400
+    assert recap_words(posted) == words
+    assert (recap_words(posted) > RECAP_WORDS_MAX) == (words > 400)
+
+
+def test_recap_words_splits_on_any_whitespace_and_a_one_line_text_has_none():
+    assert recap_words("Up to ch 1:\none\ttwo\n\n  three — four\n") == 5
+    assert recap_words("Up to ch 1: no body") == 0
+
+
+def test_the_scorer_uses_the_same_word_cap_as_the_brief():
+    assert core.evaluate.RECAP_WORDS_MAX is RECAP_WORDS_MAX
+    assert core.evaluate.recap_words is recap_words
 
 
 def test_recap_key_keeps_at_most_eight_povs_first_then_by_recent_scenes_then_name():

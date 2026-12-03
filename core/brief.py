@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 RECENT_SECTIONS = 3
 RECAP_KEY_MAX = 8
+RECAP_WORDS_MAX = 400
 CHAPTER0_LABEL = "chapter 0"
 RECAP_WHOLE_BUDGET = 3000
 RECAP_RECENT_BUDGET = 6500
@@ -411,3 +412,9 @@ def render_recap(recap: dict, position_line: str) -> str:
         if lines:
             parts.append(head + lines)
     return "\n\n".join(parts) + "\n"
+
+
+def recap_words(posted: str) -> int:
+    """The words of a posted recap after its first line, closing line included. The bot's check
+    and the scorer both count with this, against RECAP_WORDS_MAX."""
+    return len(posted.strip().partition("\n")[2].split())

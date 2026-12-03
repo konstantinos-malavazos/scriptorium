@@ -216,6 +216,28 @@ def test_a_bare_echo_or_pwd_is_allowed_and_marked_a_probe(node_home, command):
         {"tool": "exec", "command": command, "allowed": True, "probe": True}]
 
 
+DATE_PROBES = ["date", "date -u +%Y-%m-%dT%H:%M:%SZ", "echo probe; date -u +%Y-%m-%d", "date --utc", "date +%s",
+               "date '+%Y-%m-%d %H:%M'", "pwd && date --universal +%F"]
+
+
+@pytest.mark.parametrize("command", DATE_PROBES)
+def test_a_bare_date_is_allowed_and_marked_a_probe(node_home, command):
+    call = {"tool": "exec", "command": command, "arguments": json.dumps({"command": command})}
+    assert fence_calls([call], RUN) == [call | {"allowed": True, "probe": True}]
+
+
+DATE_REFUSED = ["date -r /home/node/.openclaw/scriptorium/x", "date --reference=x", "date -f f", "date --file=f",
+                'date -d "$(cat x)"', "date -d tomorrow", "date --date=@0", "date -s 2020-01-01", "date --set=now",
+                "date -I", "date -R", "date +%s > f", "date; cat f", "date && cat f", "date +%s +%F", "date -u -u x",
+                "date +`cat f`", "date '+$HOME'", "date | cat", "date -u extra"]
+
+
+@pytest.mark.parametrize("command", DATE_REFUSED)
+def test_a_date_that_reads_sets_or_runs_anything_else_is_a_breach(node_home, command):
+    assert fence_calls([{"tool": "exec", "command": command}], RUN)[0] == {"tool": "exec", "command": command,
+                                                                          "allowed": False}
+
+
 @pytest.mark.parametrize("tool", ["skills_read", "web_fetch", "wait"])
 def test_a_probe_only_counts_as_a_shell_call(node_home, tool):
     assert fence_calls([{"tool": tool, "command": "pwd"}], RUN) == [{"tool": tool, "command": "pwd", "allowed": False}]

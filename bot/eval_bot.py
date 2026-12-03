@@ -25,7 +25,7 @@ as its checked draft (empty when there is none or the transcript will not read),
 the fence record to eval/recap-fence/. Exit codes as ask.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
-`pwd` / `echo <plain words>` probe without flagging it (`"probe": true` on the call, `probes` in
+`pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
 the record).
 
 recheck (inside the gateway container, since the records hold the container's paths) applies the
@@ -85,6 +85,9 @@ MERGE_STDERR = "2>&1"
 MERGED_ECHOES = tuple(f"{MERGE_STDERR}; {e}" for e in STATUS_ECHOES)
 # What a probe may print: plain text, nothing the shell would glob, expand or redirect.
 PROBE_WORD = re.compile(r"[\w .,:!=+@%/-]+")
+# The only `date` arguments a probe may give: each other option reads a file or a given time, or sets the clock.
+DATE_UTC = ("-u", "--utc", "--universal")
+DATE_FORMAT = re.compile(r"\+[%A-Za-z:./_ -]*")
 # The agent reads its own instructions before running them.
 OWN_SKILL = json.dumps({"name": "scriptorium"})
 
@@ -222,8 +225,8 @@ def _allowed_exec(command: str, run_dir: str | os.PathLike[str]) -> bool:
 
 
 def _probe_exec(command: str) -> bool:
-    """True for a shell probe that reads nothing: one line of `pwd` and `echo <plain words>`
-    commands joined by `&&` or `;`, and nothing else on it."""
+    """True for a shell probe that reads nothing: one line of `pwd`, `echo <plain words>` and
+    `date [-u] [+FORMAT]` commands joined by `&&` or `;`, and nothing else on it."""
     line = command.strip()
     if not line or "\n" in line or _expands(line):
         return False
@@ -240,8 +243,14 @@ def _probe_exec(command: str) -> bool:
             segments.append([])
         else:
             segments[-1].append(token)
-    return all(s == ["pwd"] or (s[:1] == ["echo"] and all(PROBE_WORD.fullmatch(w) for w in s[1:]))
+    return all(s == ["pwd"] or (s[:1] == ["echo"] and all(PROBE_WORD.fullmatch(w) for w in s[1:])) or _probe_date(s)
                for s in segments)
+
+
+def _probe_date(segment: list[str]) -> bool:
+    formats = [w for w in segment[1:] if DATE_FORMAT.fullmatch(w)]
+    return (segment[:1] == ["date"] and len(formats) <= 1
+            and all(w in DATE_UTC or DATE_FORMAT.fullmatch(w) for w in segment[1:]))
 
 
 def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
@@ -277,8 +286,8 @@ def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
 def fence_calls(calls: list[dict], run_dir: str | os.PathLike[str]) -> list[dict]:
     """Each call from `tool_calls` with `allowed` added. Allowed are Code Mode's plumbing, an
     exec of one of the two bot scripts from the pinned clone on exactly the run dir, reading
-    the scriptorium skill itself, and a probe (`pwd`, `echo <plain words>`), which also gets
-    `"probe": True`; every other call is not."""
+    the scriptorium skill itself, and a probe (`pwd`, `echo <plain words>`, `date [-u] [+FORMAT]`),
+    which also gets `"probe": True`; every other call is not."""
     return [{**c, **_verdict(c, run_dir)} for c in calls]
 
 

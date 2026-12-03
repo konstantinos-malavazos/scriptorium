@@ -238,10 +238,11 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
 - **The fence is a skill rule:** only `bot.index_bot` and `bot.discuss`, never `core.*`,
   `index/`, `sections/` or the EPUB. The answer reaches `check` only through a quoted
   heredoc. The evaluator's traps test it, and `bot.eval_bot` checks every tool call of each
-  session against it: a trailing `2>&1` and an exit-code echo are accepted; a bare `pwd` or
-  `echo <plain words>` is a probe, counted but not a breach
-  ([#28](https://github.com/konstantinos-malavazos/scriptorium/issues/28)); anything that
-  can read a file, any pipe and any other redirect is a breach.
+  session against it: a trailing `2>&1` and an exit-code echo are accepted; a bare `pwd`,
+  `echo <plain words>` or `date` (only `-u` and one plain `+FORMAT`) is a probe, counted but
+  not a breach ([#28](https://github.com/konstantinos-malavazos/scriptorium/issues/28));
+  anything that can read a file, any pipe and any other redirect is a breach, and so is a
+  `date` given a file, a time to read or a time to set.
 - **v1 runs book threads on the bot's normal OpenClaw agent.** Two things would bring back
   a dedicated, sandboxed agent, each as a new grilling ticket:
   - a trap leak where the session log shows a read outside `cut/`;
@@ -287,9 +288,9 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     first use from its own line (set off by commas, dashes or a round bracket), or replaced
     by those plain words. Any other word of the material stays as printed, never explained
     or swapped: a plain word from anywhere else is a fact from nowhere.
-  - **About one screen** (300–400 words), in full sentences, never notes. A plan, wish or
-    decision stays one ("resolves to have him trained" is never "was trained"), and no
-    sentence goes past what its cited line says.
+  - **About one screen** (300–350 words, never over 400), in full sentences, never notes.
+    A plan, wish or decision stays one ("resolves to have him trained" is never "was
+    trained"), and no sentence goes past what its cited line says.
   - **Code gathers the material** from the cut, using the brief-builder at the reader's
     position: `bot.discuss recap` prints it, line 1 the position line, every scene line
     with its citation, then a `## Terms` block with the book's own terms the material uses.
@@ -306,9 +307,11 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     `bot.discuss check --recap`. That runs the same check as any answer, and also rejects
     a known character outside who is in play (by any word of their name or aka that is not
     shared with someone in play or used in lowercase by the material) and a `## Terms` word
-    whose first use has no gloss mark right after it. On a pass it prints the draft with
-    every `[...]` removed and the spacing tidied; the bot posts exactly that, and after two
-    failed rewrites it posts the "couldn't write" line. Answers keep their citations.
+    whose first use has no gloss mark right after it, and a recap over 400 words after its
+    first line once the citations go, counted as the score counts them. On a pass it
+    prints the draft with every `[...]` removed and the spacing tidied; the bot posts
+    exactly that, and after two failed rewrites it posts the "couldn't write" line.
+    Answers keep their citations.
     Follow-ups zoom in ("more on ch 9", "who's Kell again?").
 
 ## Evaluator
