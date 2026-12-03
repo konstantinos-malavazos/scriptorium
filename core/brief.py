@@ -20,6 +20,11 @@ RECAP_TOTAL_BUDGET = 12000  # must equal core.cut.READ_BUDGET; brief cannot impo
 EARLIER_NOTE = "(Some scene lines are left out here to fit; read the sections by name for more.)"
 
 _SENTENCE_END = re.compile(r"[.!?][\"'”’»)]*(?=\s|$)")
+_SENTENCE_BEFORE = re.compile(r"[.!?][\"'”’»)]*$")
+_GLOSS_MARK = re.compile(r"[^\S\n]*[—–,(]")
+_NAME_WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+_TERMS_HEAD = "\n## Terms\n\n"
+_TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: ")
 
 
 class Position(NamedTuple):
@@ -91,9 +96,11 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
 
     `summaries` is every story section behind `upto` (chapter 0 left out); `recent` the last
     RECENT_SECTIONS of them in detail. `key` holds the brief's character entries for at most
-    RECAP_KEY_MAX people who are the pov of a scene in `recent` or appear in 2+ of its
-    sections: the pov of the reader's own scene (the last one in `recent`) first, then the
-    other povs, then by how many scenes of `recent` they appear in (a pov counts as
+    RECAP_KEY_MAX people who are the pov of a scene in `recent`, are named in the reader's own
+    scene (the last one in `recent`), or appear in 2+ of its sections. A character is named
+    when its entry starts with a capital letter ("Muriz", not "the soft-featured captive").
+    Order: the pov of the reader's own scene first, then the people named in that scene, then
+    the other povs, then by how many scenes of `recent` they appear in (a pov counts as
     appearing), ties by casefolded name then name.
 
     `terms` is every term behind `upto` as {term, meaning, tag}: the last distinct meaning
@@ -123,10 +130,14 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
             for name in names_in([s]):
                 scenes_of[name] = scenes_of.get(name, 0) + 1
     characters = build_brief(chapter0, sections, upto)["characters"]
-    eligible = [c for c in characters if c["name"] in povs or sections_of.get(c["name"], 0) >= 2]
-    current_pov = recent[-1]["scenes"][-1]["pov"] if recent and recent[-1]["scenes"] else None
-    key = sorted(eligible, key=lambda c: (c["name"] != current_pov, c["name"] not in povs,
-                                          -scenes_of.get(c["name"], 0), c["name"].casefold(), c["name"]))
+    own_scene = story[-1][1][-1] if story else None
+    current_pov = own_scene["pov"] if own_scene else None
+    own_named = {c["name"] for c in own_scene["characters"] if c["name"][:1].isupper()} if own_scene else set()
+    eligible = [c for c in characters
+                if c["name"] in povs or c["name"] in own_named or sections_of.get(c["name"], 0) >= 2]
+    key = sorted(eligible, key=lambda c: (c["name"] != current_pov, c["name"] not in own_named,
+                                          c["name"] not in povs, -scenes_of.get(c["name"], 0),
+                                          c["name"].casefold(), c["name"]))
     key = key[:RECAP_KEY_MAX]
 
     terms: dict[str, dict] = {}
@@ -182,9 +193,9 @@ def _chapter0_tag(labels: Sequence[str]) -> str:
     return " ".join(f"[{label}]" for label in labels)
 
 
-def _term_pattern(term: str) -> re.Pattern[str]:
+def _term_pattern(term: str, flags: re.RegexFlag = re.IGNORECASE) -> re.Pattern[str]:
     words = r"\s+".join(re.escape(word) for word in term.split())
-    return re.compile(rf"(?<![^\W_]){words}(?:s|es|'s|’s)?(?![^\W_])", re.IGNORECASE)
+    return re.compile(rf"(?<![^\W_]){words}(?:s|es|'s|’s)?(?![^\W_])", flags)
 
 
 def terms_in(texts: list[str], terms: list[dict]) -> list[dict]:
@@ -219,6 +230,79 @@ def render_terms(terms: list[dict], room: int) -> str:
         lines.append(line)
         used += 1 + len(line)
     return "\n".join(lines)
+
+
+def listed_terms(material: str) -> list[str]:
+    """The `**term**` names of the `## Terms` block of rendered recap material, in order; []
+    when it has none. The block is the one the recap-reader is given."""
+    _, found, block = material.partition(_TERMS_HEAD)
+    return [m[1] for line in block.splitlines() if (m := _TERM_LINE.match(line))] if found else []
+
+
+def _word_pattern(word: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])")
+
+
+def stray_names(draft: str, key: list[dict], characters: list[dict], material: str) -> list[str]:
+    """The names of the `characters` outside `key` that `draft` names, in order of first use.
+
+    Only named entries count (starting with a capital letter; "the ecclesiarch" is a role).
+    A name word is a capitalised word of the entry's name or aka, matched case-sensitively as
+    a whole word ("Tariq's" names Assan Tariq, "tariq" and "Tariqs" do not). A word is not a
+    name word when it is also a word of someone in `key`, a word of a term listed in
+    `material`'s Terms block (unglossed_terms owns those), or when `material` uses it in
+    lowercase as an ordinary word ("Lord" in "Lord Governor Orbiton" when the material says
+    "the lord governor"). `draft` is expected with its citations already stripped.
+    """
+    def words(c: dict) -> list[str]:
+        return [w for field in (c["name"], *c["aka"]) for w in _NAME_WORD.findall(field)]
+
+    in_play = {c["name"] for c in key}
+    taken = {w for c in key for w in words(c)}
+    taken |= {w for term in listed_terms(material) for w in _NAME_WORD.findall(term)}
+    found: list[tuple[int, str]] = []
+    for c in characters:
+        if c["name"] in in_play or not c["name"][:1].isupper():
+            continue
+        starts = [m.start() for w in set(words(c))
+                  if w[:1].isupper() and w not in taken and not _word_pattern(w.lower()).search(material)
+                  if (m := _word_pattern(w).search(draft))]
+        if starts:
+            found.append((min(starts), c["name"]))
+    return [name for _, name in sorted(found)]
+
+
+def unglossed_terms(draft: str, listed: list[str]) -> list[str]:
+    """The `listed` terms whose first use in `draft` is not followed at once (spaces allowed)
+    by a gloss mark: an em or en dash, a comma or an opening round bracket. In order of
+    first use; a term `draft` never uses is not returned.
+
+    A term matches as in terms_in, except that a capitalised term matches case-sensitively
+    ("Hive" is not used in "a hive of bees"). These are not uses: a one-word capitalised
+    term at the start of a sentence or line ("Over drinks"), and a match lying inside a
+    longer match of another listed term ("sietch" in "Sietch Tabr"). A term first used
+    inside another term's gloss still needs its own.
+    """
+    def pattern(term: str) -> re.Pattern[str]:
+        return _term_pattern(term, re.NOFLAG if term[:1].isupper() else re.IGNORECASE)
+
+    spans = {term: [m.span() for m in pattern(term).finditer(draft)] for term in listed}
+
+    def is_use(term: str, start: int, end: int) -> bool:
+        if " " not in term.strip() and term[:1].isupper():
+            head = draft[:start]
+            before = head.rstrip()
+            if not before or "\n" in head[len(before):] or _SENTENCE_BEFORE.search(before):
+                return False
+        return not any(s <= start and end <= e and e - s > end - start
+                       for other, found in spans.items() if other != term for s, e in found)
+
+    unglossed: list[tuple[int, str]] = []
+    for term in listed:
+        first = next(((s, e) for s, e in spans[term] if is_use(term, s, e)), None)
+        if first and not _GLOSS_MARK.match(draft, first[1]):
+            unglossed.append((first[0], term))
+    return [term for _, term in sorted(unglossed)]
 
 
 def _cite_seen(seen: str) -> str:

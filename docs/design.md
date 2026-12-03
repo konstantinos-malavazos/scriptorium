@@ -277,16 +277,19 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     whole story before the last 3 sections (chapter 0 left out), then the last 3 sections
     up to the reader's scene, told through what the people in play do rather than scene by
     scene. It ends with "Ask me about anyone else." There is no list of other names.
-  - **Who's in play:** key characters are the POV of any scene of the last 3 sections or
-    anyone in 2+ of them, at most 8: the POV of the reader's own scene first, then the
-    other POV characters, then by how many scenes of the 3 sections they appear in, ties by
-    name. The recap names only these people, each introduced by who they are the first
-    time; anyone else is a role or left out.
-  - **Book terms:** plain words by default (names of places and things count as terms); a
-    term the recap needs is glossed right after its first use from its `## Terms` line, in
-    plain words using no other book term.
-  - **About one screen** (300–400 words), in full sentences, never notes. Plans and
-    preparations keep the material's own tense ("prepares to" is never written as done).
+  - **Who's in play:** key characters are the POV of any scene of the last 3 sections, the
+    named people of the reader's own scene, or anyone in 2+ of them, at most 8: the POV of
+    the reader's own scene first, then its named people, then the other POV characters,
+    then by how many scenes of the 3 sections they appear in, ties by name. The recap
+    names only these people, each introduced by who they are the first time; anyone else
+    is a role or left out.
+  - **Book terms:** a `## Terms` word is used only where needed, glossed right after its
+    first use from its own line (set off by commas, dashes or a round bracket), or replaced
+    by those plain words. Any other word of the material stays as printed, never explained
+    or swapped: a plain word from anywhere else is a fact from nowhere.
+  - **About one screen** (300–400 words), in full sentences, never notes. A plan, wish or
+    decision stays one ("resolves to have him trained" is never "was trained"), and no
+    sentence goes past what its cited line says.
   - **Code gathers the material** from the cut, using the brief-builder at the reader's
     position: `bot.discuss recap` prints it, line 1 the position line, every scene line
     with its citation, then a `## Terms` block with the book's own terms the material uses.
@@ -300,10 +303,13 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     fence.
   - **Citations are hidden from the reader.** The bot writes a tagged draft (at most one
     citation per sentence, at least one per paragraph) and passes it to
-    `bot.discuss check --recap`. That runs the same check as any answer and, on a pass,
-    prints the draft with every `[...]` removed and the spacing tidied; the bot posts
-    exactly that. Answers keep their citations. Follow-ups zoom in ("more on ch 9",
-    "who's Kell again?").
+    `bot.discuss check --recap`. That runs the same check as any answer, and also rejects
+    a known character outside who is in play (by any word of their name or aka that is not
+    shared with someone in play or used in lowercase by the material) and a `## Terms` word
+    whose first use has no gloss mark right after it. On a pass it prints the draft with
+    every `[...]` removed and the spacing tidied; the bot posts exactly that, and after two
+    failed rewrites it posts the "couldn't write" line. Answers keep their citations.
+    Follow-ups zoom in ("more on ch 9", "who's Kell again?").
 
 ## Evaluator
 

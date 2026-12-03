@@ -192,18 +192,16 @@ of a question you asked the reader, ask it again.
    - name only the people in "Who is in play": introduce each one by who they are the first
      time you name them, in a few words from their line, and say where they stand now.
      Anyone else is a role ("a guard") or left out; never write a list of bare names;
-   - keep the output's own tense for plans and preparations: where it says someone
-     "prepares to", "plans to" or "means to" do something, write it the same way; never turn
-     it into a done act;
+   - a plan, wish or decision stays one ("resolves to have him trained" never becomes "was
+     trained"); never generalise past what a cited line says;
    - citations are copied from the output in square brackets, like `[ch 9 · 2]`: at
      most one per sentence, at its end, and at least one in every paragraph but the closing
      line. Write only what a cited line of the output says. A person whose line ends
      `(chapter 0)` has no citation to copy: cite them from a scene line or leave the fact
      out, and never write `[chapter 0]`;
-   - call places, groups and things by what they are, in plain words; their names are book
-     terms too; use a term from the `## Terms` block only where the recap needs it, and
-     gloss it right after its first use, from its line, in plain words using no other book
-     term; never explain a term that block does not hold;
+   - a `## Terms` word: use it only where needed, glossed right after its first use in plain
+     words from its line, set off by commas or dashes (—), never a hyphen, or replaced by
+     those words. Keep every other word as printed, never explained or swapped;
    - never list the book's sections, never hint at what comes after the reader's scene, and
      use none of the words `check` rejects (step 4 of "Answering");
    - end with the line "Ask me about anyone else."
@@ -218,8 +216,9 @@ of a question you asked the reader, ask it again.
 
    Exit 0: `check` prints the recap with its citations taken out. Post exactly what it
    printed, every line but the `EXIT:` line, and nothing else; never post the recap you
-   wrote with its citations. Exit 1 or 3: as in step 4 of "Answering", but check again with
-   `check --recap` and, on exit 0, post what it printed.
+   wrote with its citations. Exit 1: rewrite it, fixing every error printed, and check again,
+   at most twice; if it still fails, reply as in step 4 of "Answering". Exit 3: reply with
+   the last line it printed.
 
 Follow-ups are questions, answered as in "Answering":
 

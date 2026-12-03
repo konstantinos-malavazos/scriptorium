@@ -377,6 +377,42 @@ def test_check_recap_fails_a_bracket_left_after_the_citations_go(data, capsys, m
     assert (code, out) == (1, "") and "bracket" in err
 
 
+STRAY_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
+BARE_TERM_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather over the bridge [ch 1 · 1].\n"
+
+
+def test_check_recap_fails_a_name_outside_who_is_in_play(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 1 · scene 2")  # Orrin Vale is known here but not in play
+    code, out, err = check_recap(data, capsys, monkeypatch, STRAY_RECAP)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == ['"Orrin Vale" is not in "Who is in play": call them by a role the material gives them, '
+                                'like "a guard", or leave them out']
+
+
+def test_check_recap_fails_a_listed_term_left_without_its_gloss(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    code, out, err = check_recap(data, capsys, monkeypatch, BARE_TERM_RECAP)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == ['"quillfeather" is a book term: put its plain meaning from its Terms line right after '
+                                'its first use, set off by dashes (—) or commas, or use those plain words instead of it']
+
+
+def test_check_recap_passes_a_term_glossed_after_its_first_use(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    recap = ("Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather — a thing from ch 1 — over the bridge "
+             "[ch 1 · 1].\n\nAsk me about anyone else.\n")
+    code, out, err = check_recap(data, capsys, monkeypatch, recap)
+    assert (code, err) == (0, "")
+    assert out == ("Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather — a thing from ch 1 — over the bridge."
+                   "\n\nAsk me about anyone else.")
+
+
+@pytest.mark.parametrize("answer", [STRAY_RECAP, BARE_TERM_RECAP])
+def test_check_recap_rules_on_names_and_terms_leave_answers_alone(data, capsys, monkeypatch, answer):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    assert check(data, capsys, monkeypatch, answer)[:2] == (0, "ok")
+
+
 def test_check_without_recap_still_prints_ok_for_the_same_text(data, capsys, monkeypatch):
     say(data, capsys, "set", "ch 2 · scene 1")
     assert check(data, capsys, monkeypatch, "Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1].\n")[:2] == (0, "ok")
@@ -470,12 +506,15 @@ def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printe
     assert "name only the people in \"Who is in play\": introduce each one" in recapping
     assert "Anyone else is a role (\"a guard\") or left out; never write a list of bare names" in recapping
     assert "Name at most about eight people" not in recapping
-    assert ("keep the output's own tense for plans and preparations: where it says someone \"prepares to\", "
-            "\"plans to\" or \"means to\" do something, write it the same way; never turn it into a done act") in recapping
+    assert ("a plan, wish or decision stays one (\"resolves to have him trained\" never becomes \"was trained\"); "
+            "never generalise past what a cited line says") in recapping
+    assert "prepares to" not in recapping
     assert "at most one per sentence, at its end, and at least one in every paragraph but the closing line" in recapping
     assert 'end with the line "Ask me about anyone else."' in recapping
     assert "Post exactly what it printed, every line but the `EXIT:` line, and nothing else" in recapping
     assert "never post the recap you wrote with its citations" in recapping
+    assert ("Exit 1: rewrite it, fixing every error printed, and check again, at most twice; if it still fails, "
+            "reply as in step 4 of \"Answering\".") in recapping
     assert re.search(r"python3 -m bot\.discuss check --recap --thread .* <<'ANSWER'$", text, re.MULTILINE)
     assert "Also around:" not in recapping
 
@@ -494,10 +533,10 @@ def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
     assert first_use in answering
     assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
     assert "never explain a term those parts do not hold" in answering
-    assert "call places, groups and things by what they are, in plain words; their names are book terms too" in recapping
-    assert ("use a term from the `## Terms` block only where the recap needs it, and gloss it right after "
-            "its first use, from its line, in plain words using no other book term") in recapping
-    assert "never explain a term that block does not hold" in recapping
+    assert ("a `## Terms` word: use it only where needed, glossed right after its first use in plain words from "
+            "its line, set off by commas or dashes (—), never a hyphen, or replaced by those words. Keep every "
+            "other word as printed, never explained or swapped;") in recapping
+    assert "in plain words; their names are book terms too" not in recapping
 
 
 def test_the_skill_keeps_start_and_end_for_a_whole_section_and_sends_a_part_to_set_or_find():

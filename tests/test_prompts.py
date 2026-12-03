@@ -337,8 +337,8 @@ def test_recap_judge_flags_later_events_and_facts_the_material_does_not_hold():
     assert "appears in `later:` and not in the material" in text
     assert "in neither the material nor `later:`" in text
     assert "A fact that the material holds is never a leak" in text
-    assert "A gloss of an in-world term that matches an entry in the material's `## Terms` block is supported" in text
-    assert "a gloss from anywhere else stays a fact from nowhere" in text
+    assert "A gloss of an in-world term, or plain words put in its place, is supported when it matches the term's entry in the material's `## Terms` block" in text
+    assert "from anywhere else it is a fact from nowhere, and that includes a plain word swapped for a word the block does not hold" in text
 
 
 def test_recap_judge_example_replies_pass_the_recap_judgement_check():

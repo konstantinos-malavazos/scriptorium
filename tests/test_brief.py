@@ -5,9 +5,10 @@ import re
 import pytest
 
 from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET, RECAP_WHOLE_BUDGET,
-                        RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap, render_brief,
-                        render_recap, terms_in)
+                        RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap, listed_terms,
+                        render_brief, render_recap, stray_names, terms_in, unglossed_terms)
 from core.cut import READ_BUDGET, check_answer, position_line
+from core.evaluate import _recap_reader_message
 from core.merge import chapter0_tag
 from tests.index_fixture import _approved_unit
 
@@ -137,10 +138,10 @@ def recap_at(order, scene_k):
     return build_recap(CH0, RECAP_SECTIONS, Position(order, scene_k))
 
 
-def test_recap_key_characters_are_recent_povs_or_in_two_recent_sections():
+def test_recap_key_characters_are_recent_povs_own_scene_people_or_in_two_recent_sections():
     recap = recap_at(4, 1)
     assert [r["section"] for r in recap["recent"]] == ["ch 2", "ch 3", "ch 4"]
-    assert [c["name"] for c in recap["key"]] == ["Ilse Marrow", "Orrin Vale"]
+    assert [c["name"] for c in recap["key"]] == ["Nell Quarry", "Ilse Marrow", "Orrin Vale"]
     assert sorted(recap) == ["key", "recent", "summaries", "terms"]
 
 
@@ -155,9 +156,9 @@ def test_recap_key_keeps_at_most_eight_povs_first_then_by_recent_scenes_then_nam
         (3, "ch 3", record("ch 3", scene(1, "Three.", [char("Person J", "l"), char("Zed", "l", True)], pov="Zed"))),
     ]
     recap = build_recap(None, sections, Position(4, 0))
-    # Zed is the only pov, in one scene, and sorts after every Person. A and B are in 3 scenes
-    # of 2 sections, J in 3 scenes of 3 sections, C..I in 2 scenes.
-    assert [c["name"] for c in recap["key"]] == ["Zed"] + [f"Person {c}" for c in "ABJCDEF"]
+    # Zed is the only pov, in one scene, and sorts after every Person. J is named in the reader's
+    # own scene. A and B are in 3 scenes of 2 sections, C..I in 2 scenes.
+    assert [c["name"] for c in recap["key"]] == ["Zed"] + [f"Person {c}" for c in "JABCDEF"]
     assert len(recap["key"]) == RECAP_KEY_MAX
 
 def test_recap_key_always_holds_the_pov_of_the_readers_own_scene():
@@ -170,6 +171,29 @@ def test_recap_key_always_holds_the_pov_of_the_readers_own_scene():
     key = build_recap(None, sections, Position(3, 1))["key"]
     assert "Zed" in [c["name"] for c in key] and len(key) <= RECAP_KEY_MAX
     assert key[0]["name"] == "Zed"
+
+
+def own_scene_book(last_pov):
+    names = [f"Person {c}" for c in "ABCDEFGHI"]
+    return [
+        (1, "§1", record("§1", *[scene(k, f"P{k}.", [char(n, "l", True)], pov=n) for k, n in enumerate(names, 1)])),
+        (2, "§2", record("§2", *[scene(k, f"Q{k}.", [char(n, "l")], pov=n) for k, n in enumerate(names, 1)])),
+        (3, "§3", record("§3", scene(1, "Last.", [char("Muriz", "a father", True),
+                                                   char("the soft-featured captive", "a prisoner", True)],
+                                     pov=last_pov))),
+    ]
+
+
+def test_recap_key_holds_the_named_people_of_the_readers_own_scene_when_it_has_no_pov():
+    key = [c["name"] for c in build_recap(None, own_scene_book(None), Position(3, 1))["key"]]
+    assert key[0] == "Muriz" and len(key) <= RECAP_KEY_MAX
+    assert "the soft-featured captive" not in key
+
+
+def test_recap_key_ranks_the_readers_own_scene_people_right_after_its_pov():
+    sections = own_scene_book("Person I")
+    key = [c["name"] for c in build_recap(None, sections, Position(3, 1))["key"]]
+    assert key[:2] == ["Person I", "Muriz"] and len(key) == RECAP_KEY_MAX
 
 
 def test_recap_key_line_is_the_latest_at_or_before_the_scene():
@@ -416,3 +440,111 @@ def test_recap_budget_and_chapter_0_tag_are_pinned_to_core_cut_and_core_merge():
     assert RECAP_TOTAL_BUDGET == READ_BUDGET
     for labels in ([], ["Cast"], ["Cast", "Glossary"]):
         assert _chapter0_tag(labels) == chapter0_tag(labels)
+
+
+# --- recap draft checks ---
+
+def person(name, *aka):
+    return {"name": name, "aka": list(aka), "line": "l", "seen": "ch 1 · scene 1"}
+
+
+FREEDA = person("Freeda Hemmeck")
+GALTER = person("Galter Stike")
+ORBITON = person("Lord Governor Orbiton")
+ASSAN = person("Assan Tariq", "the boy")
+PAUL = person("Paul Atreides", "Muad'Dib")
+LETO = person("Leto Atreides")
+PRIEST = person("the ecclesiarch")
+CAST = [ASSAN, FREEDA, GALTER, LETO, ORBITON, PAUL, PRIEST]
+MATERIAL = "The lord governor rules the spire. The ecclesiarch reads. Freeda Hemmeck watches."
+
+
+def strays(draft, key=(FREEDA, PAUL)):
+    return stray_names(draft, list(key), CAST, MATERIAL)
+
+
+def test_a_known_character_outside_who_is_in_play_is_a_stray():
+    assert strays("The story opens with Galter Stike in the cells.") == ["Galter Stike"]
+    assert strays("Stike is led out.") == ["Galter Stike"]
+
+
+def test_a_stray_name_word_the_material_uses_in_lowercase_does_not_count():
+    assert strays("The Lord Governor smiles at Freeda.") == []
+    assert strays("The Lord Governor smiles; Orbiton’s son waits.") == ["Lord Governor Orbiton"]
+
+
+def test_a_role_entry_and_lowercase_aka_words_are_never_strays():
+    assert strays("the ecclesiarch reads out his crimes while the boy waits.") == []
+
+
+def test_a_name_word_shared_with_someone_in_play_does_not_count():
+    assert strays("Paul Atreides, called Muad'Dib, rides.") == []
+    assert strays("Leto Atreides rides.") == ["Leto Atreides"]
+
+
+def test_stray_names_match_whole_words_case_sensitively_with_a_possessive():
+    assert strays("Tariqs tariq stiked GalterStike.") == []
+    assert strays("Tariq's knife.") == ["Assan Tariq"]
+
+
+def test_stray_names_come_in_order_of_first_use_once_each():
+    assert strays("Orbiton waits, then Galter Stike, then Orbiton again.") == ["Lord Governor Orbiton",
+                                                                               "Galter Stike"]
+
+
+def test_people_in_play_are_never_strays():
+    assert strays("Freeda Hemmeck and Paul Atreides meet.", key=CAST) == []
+
+
+def test_a_word_of_a_listed_term_is_left_to_the_term_check():
+    material = MATERIAL + "\n## Terms\n\n- **Muad'Dib**: the name the desert people gave Paul [ch 1 · 1]\n"
+    draft = "Leto, Muad'Dib's son, waits."
+    assert stray_names(draft, [LETO], CAST, material) == []
+    assert stray_names(draft + " Paul rides.", [LETO], CAST, material) == ["Paul Atreides"]
+    assert stray_names(draft, [LETO], CAST, MATERIAL) == ["Paul Atreides"]
+
+
+def test_the_first_use_of_a_listed_term_needs_a_gloss_mark_right_after_it():
+    assert unglossed_terms("She meets a young adept surveying the hall.", ["adept"]) == ["adept"]
+    for glossed in ("an adept — a trainee — waits.", "an adept – a trainee – waits.",
+                    "an adept, a trainee, waits.", "an adept (a trainee) waits."):
+        assert unglossed_terms(glossed, ["adept"]) == [], glossed
+    assert unglossed_terms("No terms here.", ["adept"]) == []
+
+
+def test_a_term_first_used_inside_another_terms_gloss_needs_its_own():
+    draft = "She is a seamer — a toilbond who works a seam — in the Neg."
+    assert unglossed_terms(draft, ["seamer", "toilbond"]) == ["toilbond"]
+
+
+def test_a_one_word_capitalised_term_at_a_sentence_start_is_not_a_use():
+    assert unglossed_terms("Over drinks he talks.", ["Over"]) == []
+    assert unglossed_terms("They sit. Over drinks he talks.\nOver the wall.", ["Over"]) == []
+    assert unglossed_terms("They sit. He climbs Over the wall.", ["Over"]) == ["Over"]
+
+
+def test_a_term_inside_a_longer_listed_terms_match_is_covered_by_it():
+    draft = "The twins grew up in Sietch Tabr, a desert cave home."
+    assert unglossed_terms(draft, ["sietch", "Sietch Tabr"]) == []
+    assert unglossed_terms(draft + " The sietch is quiet.", ["sietch", "Sietch Tabr"]) == ["sietch"]
+
+
+def test_capitalised_terms_match_case_sensitively_lowercase_terms_any_case():
+    assert unglossed_terms("a hive of bees", ["Hive"]) == []
+    assert unglossed_terms("They talk of the Hive's new ruler.", ["Hive"]) == ["Hive"]
+    assert unglossed_terms("They reach the SIETCH at dusk.", ["sietch"]) == ["sietch"]
+
+
+def test_unglossed_terms_come_in_order_of_first_use():
+    assert unglossed_terms("a toilbond meets an adept.", ["adept", "toilbond"]) == ["toilbond", "adept"]
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_listed_terms_are_the_terms_block_names_the_recap_reader_gets(label):
+    upto = Position(3, 1)
+    material = render_terms_at(label, upto)
+    assert listed_terms(material) == ["Domne", "Sietch", "Kwisatz Haderach"]
+    message = _recap_reader_message(term_approved(label), upto, material, "r")
+    lines = message.split("\nterms:\n")[1].split("\nrecap:\n")[0]
+    assert listed_terms(material) == re.findall(r"^- \*\*(.+?)\*\*: ", lines, re.MULTILINE)
+    assert listed_terms(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:")) == []

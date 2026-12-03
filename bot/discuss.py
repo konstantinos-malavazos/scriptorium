@@ -25,7 +25,8 @@ from typing import NoReturn
 
 from bot import openclaw
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE, book_thread, read_threads
-from core.brief import Position, build_recap, render_recap
+from core.brief import (Position, build_brief, build_recap, listed_terms, render_recap, stray_names,
+                        unglossed_terms)
 from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut, scheme_line, strip_citations
 from core.extract import read_outputs
 from core.reader import (bare_section, find_scenes, fresh_cut, limit_order, move_to, relation, saved_position,
@@ -126,15 +127,20 @@ def _read(args: argparse.Namespace, data_dir: Path, book: str) -> int:
     return 0
 
 
+def _material(data_dir: Path, book: str, approved: dict, upto: Position) -> tuple[dict, str, list[dict]]:
+    """(recap, the rendered material `recap` prints, the brief's characters) at `upto`."""
+    chapter0, sections = read_outputs(data_dir, book, approved, upto)
+    recap = build_recap(chapter0, sections, upto, chapter0_labels=[u["label"] for u in approved["chapter0"]])
+    text = render_recap(recap, position_line(_label(approved, upto), upto.scene)).rstrip("\n")
+    return recap, text, build_brief(chapter0, sections, upto)["characters"]
+
+
 def _recap(args: argparse.Namespace, data_dir: Path, book: str) -> int:
     upto = fresh_cut(data_dir, book)
     if upto is None:
         print(NO_POSITION_LINE)
         return 3
-    approved = load_approved(data_dir, book)
-    chapter0, sections = read_outputs(data_dir, book, approved, upto)
-    recap = build_recap(chapter0, sections, upto, chapter0_labels=[u["label"] for u in approved["chapter0"]])
-    print(render_recap(recap, position_line(_label(approved, upto), upto.scene)).rstrip("\n"))
+    print(_material(data_dir, book, load_approved(data_dir, book), upto)[1])
     return 0
 
 
@@ -159,10 +165,19 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
     if pos is None:
         print(NO_POSITION_LINE)
         return 3
-    errors = check_answer(answer, load_approved(data_dir, book), pos) + _hedges(answer)
+    approved = load_approved(data_dir, book)
+    errors = check_answer(answer, approved, pos) + _hedges(answer)
     posted = strip_citations(answer).strip()
-    if args.recap and ("[" in posted or "]" in posted):
-        errors.append("a square bracket is left once the citations go: use brackets only for citations")
+    if args.recap:
+        if "[" in posted or "]" in posted:
+            errors.append("a square bracket is left once the citations go: use brackets only for citations")
+        recap, text, characters = _material(data_dir, book, approved, pos)
+        for name in stray_names(posted, recap["key"], characters, text):
+            errors.append(f'"{name}" is not in "Who is in play": call them by a role the material gives them, '
+                          'like "a guard", or leave them out')
+        for term in unglossed_terms(posted, listed_terms(text)):
+            errors.append(f'"{term}" is a book term: put its plain meaning from its Terms line right after its '
+                          "first use, set off by dashes (—) or commas, or use those plain words instead of it")
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
