@@ -185,14 +185,13 @@ of a question you asked the reader, ask it again.
    - line 1 is exactly the first line `recap` printed, for example `Up to ch 6 · scene 3:`;
    - open with one or two sentences on where the reader is: the scene they reached and what
      is happening in it;
-   - then one short paragraph on the whole story before the latest sections, from "The whole
-     story, one line per scene";
-   - then the latest sections, up to the reader's scene, in more detail, from "The latest
-     sections in full";
-   - the people come from "Who is in play": introduce each one by who they are the first
-     time you name them, in a few words from their line in the output ("Osgood, a hive
-     enforcer"), and say where they stand now. Name at most about eight people, and never
-     write a list of bare names (no "Also around" line);
+   - then two or three sentences on the whole story before the latest sections, from "The
+     whole story, one line per scene";
+   - then the latest sections, up to the reader's scene, from "The latest sections in full",
+     told through what the people in "Who is in play" do, not scene by scene;
+   - name only the people in "Who is in play": introduce each one by who they are the first
+     time you name them, in a few words from their line, and say where they stand now.
+     Anyone else is a role ("a guard") or left out; never write a list of bare names;
    - keep the output's own tense for plans and preparations: where it says someone
      "prepares to", "plans to" or "means to" do something, write it the same way; never turn
      it into a done act;
@@ -201,10 +200,10 @@ of a question you asked the reader, ask it again.
      line. Write only what a cited line of the output says. A person whose line ends
      `(chapter 0)` has no citation to copy: cite them from a scene line or leave the fact
      out, and never write `[chapter 0]`;
-   - the first time the recap uses one of the book's own terms, say what it means in a few
-     plain words taken only from the `## Terms` block of what `recap` printed; where the
-     term adds nothing, use plain words instead; never explain a term that block does not
-     hold;
+   - call places, groups and things by what they are, in plain words; their names are book
+     terms too; use a term from the `## Terms` block only where the recap needs it, and
+     gloss it right after its first use, from its line, in plain words using no other book
+     term; never explain a term that block does not hold;
    - never list the book's sections, never hint at what comes after the reader's scene, and
      use none of the words `check` rejects (step 4 of "Answering");
    - end with the line "Ask me about anyone else."

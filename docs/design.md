@@ -273,14 +273,18 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
 - **Recap** ([#13](https://github.com/konstantinos-malavazos/scriptorium/issues/13)), on
   "refresh me", "where were we?" or `/recap`:
   - **It confirms the position first,** because a stale position is a spoiler.
-  - **It is a funnel:** one or two sentences on where the reader is, one paragraph on the
+  - **It is a funnel:** one or two sentences on where the reader is, two or three on the
     whole story before the last 3 sections (chapter 0 left out), then the last 3 sections
-    in detail up to the reader's scene, with the people who matter woven in. It ends with
-    "Ask me about anyone else." There is no list of other names.
+    up to the reader's scene, told through what the people in play do rather than scene by
+    scene. It ends with "Ask me about anyone else." There is no list of other names.
   - **Who's in play:** key characters are the POV of any scene of the last 3 sections or
-    anyone in 2+ of them, at most 8: the POV characters first, then by how many scenes of
-    the 3 sections they appear in, ties by name. Each is introduced by who they are the
-    first time the recap names them.
+    anyone in 2+ of them, at most 8: the POV of the reader's own scene first, then the
+    other POV characters, then by how many scenes of the 3 sections they appear in, ties by
+    name. The recap names only these people, each introduced by who they are the first
+    time; anyone else is a role or left out.
+  - **Book terms:** plain words by default (names of places and things count as terms); a
+    term the recap needs is glossed right after its first use from its `## Terms` line, in
+    plain words using no other book term.
   - **About one screen** (300–400 words), in full sentences, never notes. Plans and
     preparations keep the material's own tense ("prepares to" is never written as done).
   - **Code gathers the material** from the cut, using the brief-builder at the reader's

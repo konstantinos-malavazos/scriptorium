@@ -92,8 +92,9 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
     `summaries` is every story section behind `upto` (chapter 0 left out); `recent` the last
     RECENT_SECTIONS of them in detail. `key` holds the brief's character entries for at most
     RECAP_KEY_MAX people who are the pov of a scene in `recent` or appear in 2+ of its
-    sections: those povs first, then by how many scenes of `recent` they appear in (a pov
-    counts as appearing), ties by casefolded name then name.
+    sections: the pov of the reader's own scene (the last one in `recent`) first, then the
+    other povs, then by how many scenes of `recent` they appear in (a pov counts as
+    appearing), ties by casefolded name then name.
 
     `terms` is every term behind `upto` as {term, meaning, tag}: the last distinct meaning
     (term identity is casefolded, the latest spelling shown) with the tag of the scene that
@@ -123,8 +124,9 @@ def build_recap(chapter0: dict | None, sections: list[tuple[int, str, dict]], up
                 scenes_of[name] = scenes_of.get(name, 0) + 1
     characters = build_brief(chapter0, sections, upto)["characters"]
     eligible = [c for c in characters if c["name"] in povs or sections_of.get(c["name"], 0) >= 2]
-    key = sorted(eligible, key=lambda c: (c["name"] not in povs, -scenes_of.get(c["name"], 0),
-                                          c["name"].casefold(), c["name"]))
+    current_pov = recent[-1]["scenes"][-1]["pov"] if recent and recent[-1]["scenes"] else None
+    key = sorted(eligible, key=lambda c: (c["name"] != current_pov, c["name"] not in povs,
+                                          -scenes_of.get(c["name"], 0), c["name"].casefold(), c["name"]))
     key = key[:RECAP_KEY_MAX]
 
     terms: dict[str, dict] = {}

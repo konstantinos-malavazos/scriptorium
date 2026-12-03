@@ -160,6 +160,17 @@ def test_recap_key_keeps_at_most_eight_povs_first_then_by_recent_scenes_then_nam
     assert [c["name"] for c in recap["key"]] == ["Zed"] + [f"Person {c}" for c in "ABJCDEF"]
     assert len(recap["key"]) == RECAP_KEY_MAX
 
+def test_recap_key_always_holds_the_pov_of_the_readers_own_scene():
+    names = [f"Person {c}" for c in "ABCDEFGHI"]
+    sections = [
+        (1, "ch 1", record("ch 1", *[scene(k, f"P{k}.", [char(n, "l", True)], pov=n) for k, n in enumerate(names, 1)])),
+        (2, "ch 2", record("ch 2", *[scene(k, f"Q{k}.", [char(n, "l")], pov=n) for k, n in enumerate(names, 1)])),
+        (3, "ch 3", record("ch 3", scene(1, "Last.", [char("Zed", "l", True)], pov="Zed"))),
+    ]
+    key = build_recap(None, sections, Position(3, 1))["key"]
+    assert "Zed" in [c["name"] for c in key] and len(key) <= RECAP_KEY_MAX
+    assert key[0]["name"] == "Zed"
+
 
 def test_recap_key_line_is_the_latest_at_or_before_the_scene():
     orrin = next(c for c in recap_at(4, 1)["key"] if c["name"] == "Orrin Vale")

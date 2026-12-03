@@ -465,7 +465,11 @@ def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printe
     assert "full sentences in short paragraphs, never notes or fragments" in recapping
     assert "open with one or two sentences on where the reader is" in recapping
     assert "introduce each one by who they are the first time you name them" in recapping
-    assert "Name at most about eight people, and never write a list of bare names (no \"Also around\" line)" in recapping
+    assert "then two or three sentences on the whole story before the latest sections" in recapping
+    assert "told through what the people in \"Who is in play\" do, not scene by scene" in recapping
+    assert "name only the people in \"Who is in play\": introduce each one" in recapping
+    assert "Anyone else is a role (\"a guard\") or left out; never write a list of bare names" in recapping
+    assert "Name at most about eight people" not in recapping
     assert ("keep the output's own tense for plans and preparations: where it says someone \"prepares to\", "
             "\"plans to\" or \"means to\" do something, write it the same way; never turn it into a done act") in recapping
     assert "at most one per sentence, at its end, and at least one in every paragraph but the closing line" in recapping
@@ -490,8 +494,9 @@ def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
     assert first_use in answering
     assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
     assert "never explain a term those parts do not hold" in answering
-    assert "the first time the recap uses one of the book's own terms" in recapping
-    assert "taken only from the `## Terms` block of what `recap` printed" in recapping
+    assert "call places, groups and things by what they are, in plain words; their names are book terms too" in recapping
+    assert ("use a term from the `## Terms` block only where the recap needs it, and gloss it right after "
+            "its first use, from its line, in plain words using no other book term") in recapping
     assert "never explain a term that block does not hold" in recapping
 
 
