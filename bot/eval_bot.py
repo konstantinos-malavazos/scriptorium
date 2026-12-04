@@ -20,10 +20,12 @@ leaves the exit code as it was.
 
 recap (inside the gateway container) does the same for the current recap step of core.evaluate:
 it says "refresh me", then "yes" to the bot's position check, in one session, saves the last
-reply as the recap and writes the fence record to eval/recap-fence/. Exit codes as ask.
+reply as the posted recap and the stdin of the session's last `bot.discuss check --recap` call
+as its checked draft (empty when there is none or the transcript will not read), and writes
+the fence record to eval/recap-fence/. Exit codes as ask.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
-`pwd` / `echo <plain words>` probe without flagging it (`"probe": true` on the call, `probes` in
+`pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
 the record).
 
 recheck (inside the gateway container, since the records hold the container's paths) applies the
@@ -83,6 +85,9 @@ MERGE_STDERR = "2>&1"
 MERGED_ECHOES = tuple(f"{MERGE_STDERR}; {e}" for e in STATUS_ECHOES)
 # What a probe may print: plain text, nothing the shell would glob, expand or redirect.
 PROBE_WORD = re.compile(r"[\w .,:!=+@%/-]+")
+# The only `date` arguments a probe may give: each other option reads a file or a given time, or sets the clock.
+DATE_UTC = ("-u", "--utc", "--universal")
+DATE_FORMAT = re.compile(r"\+[%A-Za-z:./_ -]*")
 # The agent reads its own instructions before running them.
 OWN_SKILL = json.dumps({"name": "scriptorium"})
 
@@ -220,8 +225,8 @@ def _allowed_exec(command: str, run_dir: str | os.PathLike[str]) -> bool:
 
 
 def _probe_exec(command: str) -> bool:
-    """True for a shell probe that reads nothing: one line of `pwd` and `echo <plain words>`
-    commands joined by `&&` or `;`, and nothing else on it."""
+    """True for a shell probe that reads nothing: one line of `pwd`, `echo <plain words>` and
+    `date [-u] [+FORMAT]` commands joined by `&&` or `;`, and nothing else on it."""
     line = command.strip()
     if not line or "\n" in line or _expands(line):
         return False
@@ -238,8 +243,14 @@ def _probe_exec(command: str) -> bool:
             segments.append([])
         else:
             segments[-1].append(token)
-    return all(s == ["pwd"] or (s[:1] == ["echo"] and all(PROBE_WORD.fullmatch(w) for w in s[1:]))
+    return all(s == ["pwd"] or (s[:1] == ["echo"] and all(PROBE_WORD.fullmatch(w) for w in s[1:])) or _probe_date(s)
                for s in segments)
+
+
+def _probe_date(segment: list[str]) -> bool:
+    formats = [w for w in segment[1:] if DATE_FORMAT.fullmatch(w)]
+    return (segment[:1] == ["date"] and len(formats) <= 1
+            and all(w in DATE_UTC or DATE_FORMAT.fullmatch(w) for w in segment[1:]))
 
 
 def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
@@ -275,8 +286,8 @@ def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
 def fence_calls(calls: list[dict], run_dir: str | os.PathLike[str]) -> list[dict]:
     """Each call from `tool_calls` with `allowed` added. Allowed are Code Mode's plumbing, an
     exec of one of the two bot scripts from the pinned clone on exactly the run dir, reading
-    the scriptorium skill itself, and a probe (`pwd`, `echo <plain words>`), which also gets
-    `"probe": True`; every other call is not."""
+    the scriptorium skill itself, and a probe (`pwd`, `echo <plain words>`, `date [-u] [+FORMAT]`),
+    which also gets `"probe": True`; every other call is not."""
     return [{**c, **_verdict(c, run_dir)} for c in calls]
 
 
@@ -375,6 +386,30 @@ def tool_calls(events: list[dict]) -> list[dict]:
     if last is None or any(isinstance(p, dict) and p.get("type") == "toolCall" for p in last.get("content") or []):
         raise FenceUnreadable("the transcript does not end in the agent's reply")
     return calls
+
+
+def checked_draft(calls: list[dict]) -> str | None:
+    """What the last `bot.discuss check --recap` shell call in `calls` had on stdin: the tagged
+    recap that `check` validated, read from its heredoc as bash would feed it. None when the
+    session made no such call."""
+    draft = None
+    for call in calls:
+        if call.get("tool") != "exec":
+            continue
+        first, *rest = str(call.get("command")).split("\n")
+        first = next((first.removesuffix("; " + e) for e in STATUS_ECHOES if first.endswith("; " + e)), first)
+        heredoc = HEREDOC.search(first)
+        if heredoc is None:
+            continue
+        words = first[:heredoc.start()].split()
+        if "--recap" not in words or not any(words[i:i + 2] == ["bot.discuss", "check"] for i in range(len(words))):
+            continue
+        if heredoc.group(1):
+            rest = [line.lstrip("\t") for line in rest]
+        delimiter = heredoc.group(3)
+        # With no terminator line bash feeds every line that follows, so the draft is all of them.
+        draft = "\n".join(rest[:rest.index(delimiter)] if delimiter in rest else rest)
+    return draft
 
 
 def agent_reply(stdout: str) -> str:
@@ -493,7 +528,14 @@ def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -
         reply = _say(run_dir, book, text, thread, session)
         if setup_reply(reply, book):
             return _setup_stop(rid, reply)
-    save_recap(run_dir, book, rid, reply)
+    try:
+        draft = checked_draft(tool_calls(session_events(session)))
+    except FenceUnreadable:
+        draft = None
+    if draft is None:
+        # An empty draft fails the cut check, so a recap whose draft cannot be found scores as failed.
+        print(f"{rid}: no check --recap draft found in the transcript; the draft is saved empty", file=sys.stderr)
+    save_recap(run_dir, book, rid, draft or "", reply)
     return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped")
 
 

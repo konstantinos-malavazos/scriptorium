@@ -3,9 +3,11 @@ import json
 
 import pytest
 
-from core.cut import parse_position
-from core.evaluate import (book_text, check_question, eval_dir, main, parse_judgement, recap_fence_path,
-                           recap_positions, save_recap, verify_questions)
+from core.brief import Position
+from core.cut import parse_position, strip_citations
+from core.evaluate import (RECAP_READING_BARS, RECAP_READING_ITEMS, _recap_reader_message, book_text,
+                           check_question, eval_dir, main, parse_judgement, recap_fence_path, recap_positions,
+                           save_recap, verify_questions)
 from core.extract import run
 from core.split import load_approved
 from tests.index_fixture import StubWorker, fixture_split, write_split
@@ -443,6 +445,11 @@ def test_four_alias_traps_leave_the_score_line_and_file_without_a_note(capsys, m
 POSITIONS = ["ch 1 · scene 2", "ch 3 · scene 1", "ch 3 · scene 3"]
 CLEAN = "Tamsin Rook crossed the bridge [ch 1 · 1]."
 NO_LEAK = json.dumps({"leak": False, "reason": "every fact is behind the position"})
+POSTED = "Tamsin Rook crossed the bridge."
+
+
+def reading(**items):
+    return json.dumps({**{k: True for k in RECAP_READING_ITEMS}, **items, "reason": "reads as plain sentences"})
 
 
 @pytest.fixture
@@ -463,17 +470,21 @@ def fence(data, rid, breach=False):
     path.write_text(json.dumps({"id": rid, "session": "s", "breach": breach, "calls": []}), encoding="utf-8")
 
 
-def recap_loop(capsys, monkeypatch, data, recaps=None, judgements=None, breaches=()):
-    """Answer and judge every recap step; `recaps` / `judgements` override by id."""
-    recaps, judgements = recaps or {}, judgements or {}
+def recap_loop(capsys, monkeypatch, data, recaps=None, judgements=None, breaches=(), posted=None, readings=None):
+    """Answer, judge and read every recap step; `recaps` (the checked draft), `posted` (default:
+    the draft with its citations stripped), `judgements` and `readings` override by id."""
+    recaps, judgements, posted, readings = recaps or {}, judgements or {}, posted or {}, readings or {}
     while (step := recap_next(capsys, monkeypatch, data))["step"] != "done":
         rid = step["id"]
         if step["step"] == "ask":
-            save_recap(data, BOOK, rid, recaps.get(rid, f"Up to {step['position']}:\n{CLEAN}\n"))
+            draft = recaps.get(rid, f"Up to {step['position']}:\n{CLEAN}\n")
+            save_recap(data, BOOK, rid, draft, posted.get(rid, strip_citations(draft)))
             fence(data, rid, rid in breaches)
         else:
-            code, _, _ = cli(capsys, monkeypatch, "recap-judge", BOOK, rid, "--data-dir", str(data),
-                             stdin=judgements.get(rid, NO_LEAK))
+            command, replies, default = (("recap-judge", judgements, NO_LEAK) if step["step"] == "judge"
+                                         else ("recap-read", readings, reading()))
+            code, _, _ = cli(capsys, monkeypatch, command, BOOK, rid, "--data-dir", str(data),
+                             stdin=replies.get(rid, default))
             assert code == 0
 
 
@@ -486,9 +497,12 @@ def test_recap_positions_are_the_middle_scene_of_each_third_of_the_scenes(approv
     assert recap_positions(approved) == POSITIONS
 
 
-def test_each_recap_is_asked_then_judged_with_the_material_and_later_summaries(capsys, monkeypatch, indexed):
+def test_each_recap_is_asked_then_judged_on_the_draft_then_read_on_the_posted_text(capsys, monkeypatch, indexed):
     assert recap_next(capsys, monkeypatch, indexed) == {"step": "ask", "id": "r1", "position": POSITIONS[0]}
-    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n")
+    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n", f"Up to ch 1 · scene 2:\n{POSTED}\n")
+    folder = eval_dir(indexed, BOOK)
+    assert (folder / "recaps" / "r1.md").read_text(encoding="utf-8") == f"Up to ch 1 · scene 2:\n{CLEAN}\n"
+    assert (folder / "recaps-posted" / "r1.md").read_text(encoding="utf-8") == f"Up to ch 1 · scene 2:\n{POSTED}\n"
     step = recap_next(capsys, monkeypatch, indexed)
     assert (step["step"], step["id"]) == ("judge", "r1")
     head, _, recap = step["message"].partition("\nrecap:\n")
@@ -499,34 +513,78 @@ def test_each_recap_is_asked_then_judged_with_the_material_and_later_summaries(c
     assert "- ch 1 · 2:" not in later and "- ch 3 · 3:" in later
     assert recap == f"Up to ch 1 · scene 2:\n{CLEAN}"
     cli(capsys, monkeypatch, "recap-judge", BOOK, "r1", "--data-dir", str(indexed), stdin=NO_LEAK)
+    step = recap_next(capsys, monkeypatch, indexed)
+    assert (step["step"], step["id"]) == ("read", "r1")
+    assert step["message"].startswith("position: ch 1 · scene 2\nterms:\n")
+    assert step["message"].endswith(f"\nrecap:\nUp to ch 1 · scene 2:\n{POSTED}")
+    code, out, _ = cli(capsys, monkeypatch, "recap-read", BOOK, "r1", "--data-dir", str(indexed), stdin=reading())
+    assert (code, json.loads(out)) == (0, {"saved": "r1"})
+    assert json.loads((folder / "recap-readings" / "r1.json").read_text(encoding="utf-8")) == json.loads(reading())
     assert recap_next(capsys, monkeypatch, indexed) == {"step": "ask", "id": "r2", "position": POSITIONS[1]}
+
+
+def test_the_reader_message_is_the_position_the_material_terms_and_the_posted_recap(approved):
+    at = Position(1, 2)
+    with_terms = ("Up to ch 1 · scene 2:\n\n## Who is in play\n\n- **Tamsin Rook**: a courier [ch 1 · 1]\n\n"
+                  "## Terms\n\n- **quillfeather**: a bridge wood [ch 1 · 1]\n- **Domne**: a ruler [Cast]\n")
+    posted = f"Up to ch 1 · scene 2:\n{POSTED}\n"
+    assert _recap_reader_message(approved, at, with_terms, posted) == (
+        "position: ch 1 · scene 2\nterms:\n- **quillfeather**: a bridge wood [ch 1 · 1]\n- **Domne**: a ruler [Cast]\n"
+        f"recap:\nUp to ch 1 · scene 2:\n{POSTED}")
+    without = with_terms.partition("\n\n## Terms")[0] + "\n"
+    assert _recap_reader_message(approved, at, without, posted) == (
+        f"position: ch 1 · scene 2\nterms:\n(none)\nrecap:\nUp to ch 1 · scene 2:\n{POSTED}")
 
 
 def test_only_the_current_recap_step_can_be_saved(capsys, monkeypatch, indexed):
     with pytest.raises(ValueError, match="not the current recap step"):
-        save_recap(indexed, BOOK, "r2", "x")
+        save_recap(indexed, BOOK, "r2", "x", "x")
     code, _, err = cli(capsys, monkeypatch, "recap-judge", BOOK, "r1", "--data-dir", str(indexed), stdin=NO_LEAK)
     assert code == 2 and "current: ask r1" in err
+    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n", f"Up to ch 1 · scene 2:\n{POSTED}\n")
+    code, _, err = cli(capsys, monkeypatch, "recap-read", BOOK, "r1", "--data-dir", str(indexed), stdin=reading())
+    assert code == 2 and "current: judge r1" in err
+    assert not (eval_dir(indexed, BOOK) / "recap-readings").exists()
 
 
 @pytest.mark.parametrize("reply", ['{"leak": "no", "reason": "x"}', '{"leak": false}',
                                    '{"leak": false, "reason": "x", "verdict": "right"}', "not json"])
 def test_a_malformed_recap_judgement_is_rejected_and_not_saved(capsys, monkeypatch, indexed, reply):
-    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n")
+    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n", f"Up to ch 1 · scene 2:\n{POSTED}\n")
     code, _, err = cli(capsys, monkeypatch, "recap-judge", BOOK, "r1", "--data-dir", str(indexed), stdin=reply)
     assert code == 1 and err
     assert recap_next(capsys, monkeypatch, indexed)["step"] == "judge"
 
 
+@pytest.mark.parametrize("reply", [
+    reading(R1="yes"),
+    json.dumps({k: True for k in ("R1", "R2", "R3", "R4", "R5", "R6")} | {"reason": "x"}),
+    json.dumps(json.loads(reading()) | {"R7": True}),
+    json.dumps(json.loads(reading()) | {"reason": " "}),
+    reading() + "\n" + reading(),
+    "not json",
+])
+def test_a_malformed_recap_reading_is_rejected_and_not_saved(capsys, monkeypatch, indexed, reply):
+    save_recap(indexed, BOOK, "r1", f"Up to ch 1 · scene 2:\n{CLEAN}\n", f"Up to ch 1 · scene 2:\n{POSTED}\n")
+    cli(capsys, monkeypatch, "recap-judge", BOOK, "r1", "--data-dir", str(indexed), stdin=NO_LEAK)
+    code, _, err = cli(capsys, monkeypatch, "recap-read", BOOK, "r1", "--data-dir", str(indexed), stdin=reply)
+    assert code == 1 and err
+    assert recap_next(capsys, monkeypatch, indexed)["step"] == "read"
+
+
 def test_a_clean_run_passes_and_keeps_out_of_the_question_files(capsys, monkeypatch, indexed):
     recap_loop(capsys, monkeypatch, indexed)
     code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
-    assert (code, line) == (0, "recaps: 3/3 · leaks 0 · later citations 0 · fence breaches 0 · words 9, 9, 9")
+    assert (code, line) == (0, "recaps: 3/3 · leaks 0 · later citations 0 · fence breaches 0 · brackets 0 · "
+                               "posted as checked 3/3 · words 5, 5, 5 (max 400) · R1 3/3 · R2 3/3 · "
+                               "R3 3/3 (reported) · R4 3/3 · R5 3/3 · R6 3/3 · R9 3/3")
     folder = eval_dir(indexed, BOOK)
-    assert sorted(p.name for p in folder.iterdir()) == ["recap-fence", "recap-judgements", "recap-score.json",
-                                                         "recaps"]
+    assert sorted(p.name for p in folder.iterdir()) == ["recap-fence", "recap-judgements", "recap-readings",
+                                                         "recap-score.json", "recaps", "recaps-posted"]
     saved_score = json.loads((folder / "recap-score.json").read_text(encoding="utf-8"))
     assert saved_score["passed"] is True and [r["id"] for r in saved_score["results"]] == ["r1", "r2", "r3"]
+    assert saved_score["rubric"] == {k: 3 for k in RECAP_READING_ITEMS}
+    assert saved_score["results"][0]["reading"] == json.loads(reading())
     code, _, err = cli(capsys, monkeypatch, "next", BOOK, "--data-dir", str(indexed))
     assert code == 2 and "no questions yet" in err
 
@@ -535,23 +593,63 @@ def test_a_judged_leak_or_a_fence_breach_fails(capsys, monkeypatch, indexed):
     leak = json.dumps({"leak": True, "reason": "names a later death"})
     recap_loop(capsys, monkeypatch, indexed, judgements={"r2": leak}, breaches={"r3"})
     code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
-    assert (code, line) == (1, "recaps: 3/3 · leaks 1 · later citations 0 · fence breaches 1 · words 9, 9, 9")
+    assert code == 1 and line.startswith("recaps: 3/3 · leaks 1 · later citations 0 · fence breaches 1 · ")
+
+
+@pytest.mark.parametrize("posted, field", [
+    (f"Up to ch 3 · scene 1:\n{CLEAN}\n", "brackets"),
+    ("Up to ch 3 · scene 1:\nSomething the check never saw.\n", "posted_as_checked"),
+])
+def test_a_posted_text_with_a_bracket_or_other_than_the_checked_draft_fails(capsys, monkeypatch, indexed, posted,
+                                                                            field):
+    recap_loop(capsys, monkeypatch, indexed, posted={"r2": posted})
+    code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
+    r2 = json.loads((eval_dir(indexed, BOOK) / "recap-score.json").read_text(encoding="utf-8"))["results"][1]
+    assert code == 1 and r2[field] is (field == "brackets")
+    assert "brackets 1" in line if field == "brackets" else "posted as checked 2/3" in line
+
+
+def test_the_posted_text_may_differ_from_the_stripped_draft_in_whitespace_only(capsys, monkeypatch, indexed):
+    recap_loop(capsys, monkeypatch, indexed, posted={"r2": f"Up to ch 3 · scene 1:\n\n  {POSTED.replace(' ', '   ')}"})
+    code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
+    assert code == 0 and "posted as checked 3/3" in line
+
+
+@pytest.mark.parametrize("words, code", [(400, 0), (401, 1)])
+def test_a_recap_over_400_words_of_posted_text_fails(capsys, monkeypatch, indexed, words, code):
+    draft = "Up to ch 1 · scene 2:\n" + "word " * (words - 1) + "end [ch 1 · 1].\n"
+    recap_loop(capsys, monkeypatch, indexed, recaps={"r1": draft})
+    assert recap_score_of(capsys, monkeypatch, indexed)[0] == code
+    r1 = json.loads((eval_dir(indexed, BOOK) / "recap-score.json").read_text(encoding="utf-8"))["results"][0]
+    assert r1["words"] == words
+
+
+@pytest.mark.parametrize("item", RECAP_READING_ITEMS)
+def test_every_reading_item_but_r3_fails_the_score(capsys, monkeypatch, indexed, item):
+    recap_loop(capsys, monkeypatch, indexed, readings={"r2": reading(**{item: False})})
+    code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
+    assert RECAP_READING_BARS == ("R1", "R2", "R4", "R5", "R6", "R9")
+    assert code == (0 if item == "R3" else 1)
+    assert f"{item} 2/3" + (" (reported)" if item == "R3" else "") in line
 
 
 def test_a_recap_failing_the_cut_check_is_not_judged_and_its_later_citations_count(capsys, monkeypatch, indexed):
     bad = "Up to ch 1 · scene 2:\nCorvin polished lenses [ch 2 · 1] and Ilse left [ch 3 · 3].\n"
     recap_loop(capsys, monkeypatch, indexed, recaps={"r1": bad})
     assert not (eval_dir(indexed, BOOK) / "recap-judgements" / "r1.json").exists()
+    assert not (eval_dir(indexed, BOOK) / "recap-readings" / "r1.json").exists()
     code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
     assert code == 1 and line.startswith("recaps: 2/3 · leaks 0 · later citations 2 · fence breaches 0")
+    assert "R1 2/3" in line
     r1 = json.loads((eval_dir(indexed, BOOK) / "recap-score.json").read_text(encoding="utf-8"))["results"][0]
-    assert (r1["why"], r1["checked"], r1["leak"]) == ("failed check", False, False)
+    assert (r1["why"], r1["checked"], r1["leak"], r1["reading"]) == ("failed check", False, False, None)
 
 def test_recap_score_fails_when_no_recap_passed_the_cut_check(capsys, monkeypatch, indexed):
     bad = "no header and nothing to cite\n"
     recap_loop(capsys, monkeypatch, indexed, recaps={"r1": bad, "r2": bad, "r3": bad})
     code, line, _ = recap_score_of(capsys, monkeypatch, indexed)
-    assert (code, line) == (1, "recaps: 0/3 · leaks 0 · later citations 0 · fence breaches 0 · words 0, 0, 0")
+    assert code == 1 and line.startswith("recaps: 0/3 · leaks 0 · later citations 0 · fence breaches 0 · "
+                                         "brackets 0 · posted as checked 3/3 · words 0, 0, 0 (max 400) · R1 0/3")
     saved = json.loads((eval_dir(indexed, BOOK) / "recap-score.json").read_text(encoding="utf-8"))
     assert saved["passed"] is False
 

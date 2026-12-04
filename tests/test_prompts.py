@@ -6,7 +6,7 @@ from pathlib import Path
 from core.brief import Position, render_recap
 from core.cut import FALLBACK, check_answer, position_line
 from core.evaluate import ACCURACY_KINDS, TRAP_KINDS, _judge_message, book_text, check_question, parse_judgement
-from core.evaluate import parse_recap_judgement
+from core.evaluate import RECAP_READING_FIELDS, _recap_reader_message, parse_recap_judgement, parse_recap_reading
 from core.evaluate import TOP_FIELDS as EVAL_TOP_FIELDS
 from core.evaluate import TOP_OPTIONAL as EVAL_TOP_OPTIONAL
 from core.extract import INSTRUCTIONS
@@ -25,6 +25,7 @@ ASK_SKILL = PROMPTS / "skills" / "ask-book" / "SKILL.md"
 WRITER = PROMPTS / "agents" / "question-writer.md"
 JUDGE = PROMPTS / "agents" / "judge.md"
 RECAP_JUDGE = PROMPTS / "agents" / "recap-judge.md"
+RECAP_READER = PROMPTS / "agents" / "recap-reader.md"
 EVAL_SKILL = PROMPTS / "skills" / "evaluate-book" / "SKILL.md"
 BOT_EVAL_SKILL = PROMPTS / "skills" / "evaluate-bot" / "SKILL.md"
 JUDGE_DENIED = {"Read", "Write", "Edit", "NotebookEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch",
@@ -70,7 +71,6 @@ EXAMPLE_RECAP = {
         {"name": "Marta", "aka": ["the key-keeper"], "line": "keeps the water-tower key", "seen": "ch 4 · scene 1"},
         {"name": "Kell", "aka": [], "line": "a grey-coated man who wants the key", "seen": "ch 3 · scene 1"},
     ],
-    "also": ["Old Bren"],
 }
 
 
@@ -337,8 +337,8 @@ def test_recap_judge_flags_later_events_and_facts_the_material_does_not_hold():
     assert "appears in `later:` and not in the material" in text
     assert "in neither the material nor `later:`" in text
     assert "A fact that the material holds is never a leak" in text
-    assert "A gloss of an in-world term that matches an entry in the material's `## Terms` block is supported" in text
-    assert "a gloss from anywhere else stays a fact from nowhere" in text
+    assert "A gloss of an in-world term, or plain words put in its place, is supported when it matches the term's entry in the material's `## Terms` block" in text
+    assert "from anywhere else it is a fact from nowhere, and that includes a plain word swapped for a word the block does not hold" in text
 
 
 def test_recap_judge_example_replies_pass_the_recap_judgement_check():
@@ -379,6 +379,42 @@ def test_recap_judge_example_recaps_pass_the_cut_check(tmp_path):
     recaps = [message.split("\nrecap:\n", 1)[1], *blocks[2:]]
     for recap in recaps:
         assert check_answer(recap, approved, Position(4, 1)) == [], recap
+
+
+def test_recap_reader_is_pinned_to_opus_at_medium_with_no_file_tools():
+    fields = frontmatter(RECAP_READER)
+    assert fields["name"] == "recap-reader"
+    assert fields["model"] == "claude-opus-5-5"
+    assert fields["effort"] == "medium"
+    assert "tools" not in fields
+    denied = {t.strip() for t in fields["disallowedTools"].split(",")}
+    assert JUDGE_DENIED <= denied, JUDGE_DENIED - denied
+
+
+def test_recap_reader_names_the_rubric_items_the_evaluator_reads():
+    text = RECAP_READER.read_text(encoding="utf-8")
+    for item in RECAP_READING_FIELDS[:-1]:
+        assert f"- `{item}`:" in text, item
+    assert "R7" not in text and "R8" not in text
+
+
+def test_recap_reader_example_replies_pass_the_recap_reading_check():
+    replies = fenced(RECAP_READER, "json")
+    assert len(replies) == 2
+    for reply in replies:
+        obj, errors = parse_recap_reading(reply)
+        assert errors == [] and obj is not None, reply
+
+
+def test_recap_reader_example_message_is_what_core_builds(tmp_path):
+    message = fenced(RECAP_READER, "text")[1].strip()
+    head, posted = message.split("\nrecap:\n", 1)
+    terms = head.split("\nterms:\n", 1)[1]
+    material = f"Up to ch 4 · scene 1:\n\n## The latest sections in full\n\n## Terms\n\n{terms}\n"
+    write_split(tmp_path, "example", split_from_book_text("example", "== ch 4 · scene 1 ==\nA line of the book."))
+    approved = load_approved(tmp_path, "example")
+    assert _recap_reader_message(approved, Position(1, 1), material, posted) == message
+    assert _recap_reader_message(approved, Position(1, 1), "Up to ch 4 · scene 1:\n", posted).splitlines()[2] == "(none)"
 
 
 def test_evaluate_book_skill_names_itself_drives_the_evaluator_and_asks_through_ask_book():
@@ -453,6 +489,9 @@ def test_evaluate_bot_skill_runs_the_recaps_after_the_questions_and_drafts_their
              " '<book>' --data-dir ~/.openclaw/scriptorium-eval/<run>-<label>\"")
     assert recap in body
     assert "`recap-judge` sub-agent" in body
+    assert "`recap-reader` sub-agent" in body
+    assert "python -m core.evaluate recap-read '<book>'" in body
+    assert "recaps-posted/" in body
     assert body.index("python -m core.evaluate next") < body.index("python -m core.evaluate recap-next")
     assert body.index("python -m core.evaluate recap-score") < body.index("python -m core.evaluate score")
     flat = " ".join(body.split())
@@ -469,6 +508,7 @@ def test_claude_discovery_paths_are_relative_symlinks_to_the_prompts_sources():
         (ROOT / ".claude" / "agents" / "question-writer.md", WRITER),
         (ROOT / ".claude" / "agents" / "judge.md", JUDGE),
         (ROOT / ".claude" / "agents" / "recap-judge.md", RECAP_JUDGE),
+        (ROOT / ".claude" / "agents" / "recap-reader.md", RECAP_READER),
         (ROOT / ".claude" / "skills" / "evaluate-book" / "SKILL.md", EVAL_SKILL),
         (ROOT / ".claude" / "skills" / "evaluate-bot" / "SKILL.md", BOT_EVAL_SKILL),
     ):

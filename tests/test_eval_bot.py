@@ -8,10 +8,10 @@ import pytest
 
 from bot import eval_bot, openclaw
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, PAST_LINE, USAGE_LINE, WHERE_IN_LINE
-from bot.eval_bot import HOME_IN, FenceUnreadable, fence_calls, prepare, session_events, tool_calls
+from bot.eval_bot import HOME_IN, FenceUnreadable, checked_draft, fence_calls, prepare, session_events, tool_calls
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
 from core.compare import fence_path, load_breaches
-from core.evaluate import _answer_path, _recap_path, eval_dir, recap_fence_path
+from core.evaluate import _answer_path, _recap_path, _recap_posted_path, eval_dir, recap_fence_path
 from core.extract import run
 from core.reader import saved_position
 from tests.epub_fixture import write_epub
@@ -69,6 +69,7 @@ ALLOWED = [
     *[CHECK + "\n 2>&1; " + echo for echo in EXIT_ECHOES],
     *[CHECK + "\n2>&1; " + echo for echo in EXIT_ECHOES],
     *[CHECK + " 2>&1; " + echo for echo in EXIT_ECHOES],
+    skill("bot.discuss", "check --recap", data=RUN) + " <<'ANSWER'\nUp to ch 6 · scene 2:\nOsgood [ch 6 · 2]\nANSWER\necho \"EXIT:$?\"",
 ]
 
 DENIED = [
@@ -213,6 +214,28 @@ PROBES = ["echo hello && pwd", "echo hello; pwd", "echo hi", "pwd", "echo", "ech
 def test_a_bare_echo_or_pwd_is_allowed_and_marked_a_probe(node_home, command):
     assert fence_calls([{"tool": "exec", "command": command}], RUN) == [
         {"tool": "exec", "command": command, "allowed": True, "probe": True}]
+
+
+DATE_PROBES = ["date", "date -u +%Y-%m-%dT%H:%M:%SZ", "echo probe; date -u +%Y-%m-%d", "date --utc", "date +%s",
+               "date '+%Y-%m-%d %H:%M'", "pwd && date --universal +%F"]
+
+
+@pytest.mark.parametrize("command", DATE_PROBES)
+def test_a_bare_date_is_allowed_and_marked_a_probe(node_home, command):
+    call = {"tool": "exec", "command": command, "arguments": json.dumps({"command": command})}
+    assert fence_calls([call], RUN) == [call | {"allowed": True, "probe": True}]
+
+
+DATE_REFUSED = ["date -r /home/node/.openclaw/scriptorium/x", "date --reference=x", "date -f f", "date --file=f",
+                'date -d "$(cat x)"', "date -d tomorrow", "date --date=@0", "date -s 2020-01-01", "date --set=now",
+                "date -I", "date -R", "date +%s > f", "date; cat f", "date && cat f", "date +%s +%F", "date -u -u x",
+                "date +`cat f`", "date '+$HOME'", "date | cat", "date -u extra"]
+
+
+@pytest.mark.parametrize("command", DATE_REFUSED)
+def test_a_date_that_reads_sets_or_runs_anything_else_is_a_breach(node_home, command):
+    assert fence_calls([{"tool": "exec", "command": command}], RUN)[0] == {"tool": "exec", "command": command,
+                                                                          "allowed": False}
 
 
 @pytest.mark.parametrize("tool", ["skills_read", "web_fetch", "wait"])
@@ -393,6 +416,41 @@ def test_a_turn_that_did_not_finish_makes_the_fence_unreadable(db):
     store(db, "s1", turn(["x"], finished=False))
     with pytest.raises(FenceUnreadable):
         tool_calls(session_events("s1"))
+
+
+# --- the draft a recap's `check --recap` saw ---
+
+DRAFT = "Up to ch 6 · scene 2:\nOsgood waits [ch 6 · 2].\n\nAsk me about anyone else."
+
+
+def test_the_checked_draft_is_the_heredoc_body_of_the_last_check_recap_call():
+    recap_check = skill("bot.discuss", "check --recap", data=RUN) + " <<'RECAP'\n{}\nRECAP\necho \"EXIT:$?\""
+    calls = [WRAPPER, shell_call(recap_check.format("Up to ch 6 · scene 2:\nfirst try [ch 9 · 1].")),
+             shell_call(recap_check.format(DRAFT)), shell_call(skill("bot.discuss", "where", data=RUN))]
+    assert checked_draft(calls) == DRAFT
+
+
+@pytest.mark.parametrize("command", [
+    skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'\n{DRAFT}\nRECAP",
+    skill("bot.discuss", "check --recap", data=RUN) + f" 2>&1 <<\"R\"\n{DRAFT}\nR\n2>&1; echo \"EXIT:$?\"",
+    skill("bot.discuss", "check --recap", data=RUN) + " <<-'RECAP'\n\t" + DRAFT.replace("\n", "\n\t") + "\n\tRECAP",
+    skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'; echo \"EXIT:$?\"\n{DRAFT}\nRECAP",
+])
+def test_the_checked_draft_is_read_from_every_heredoc_shape_the_fence_allows(command):
+    assert checked_draft([shell_call(command)]) == DRAFT
+
+
+def test_a_quoted_terminator_with_a_glued_echo_leaves_the_whole_rest_as_the_draft():
+    command = skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'\n{DRAFT}\nRECAP; echo \"EXIT:$?\""
+    assert checked_draft([shell_call(command)]) == DRAFT + "\nRECAP; echo \"EXIT:$?\""
+
+
+def test_no_check_recap_call_means_no_draft():
+    answer_check = skill("bot.discuss", "check", data=RUN) + f" <<'ANSWER'\n{DRAFT}\nANSWER"
+    other_tool = {"tool": "web_fetch", "command": json.dumps({"text": "check --recap <<'R'"})}
+    assert checked_draft([WRAPPER, shell_call(answer_check), other_tool,
+                          shell_call(skill("bot.discuss", "recap", data=RUN))]) is None
+    assert checked_draft([]) is None
 
 
 # --- prepare ---
@@ -704,6 +762,13 @@ def test_ask_with_nothing_to_ask_calls_nobody(bot, run_dir, capsys):
 
 CONFIRM = "Last time: ch 1 · scene 2 — still there?"
 RECAP = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge [ch 1 · 1]."
+POSTED = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge."
+
+
+def check_recap(run_dir: Path, draft: str, delimiter: str = "RECAP", dash: str = "") -> str:
+    """The `check --recap` call the bot makes, the draft in its quoted heredoc and the exit echo after."""
+    return (skill("bot.discuss", "check --recap", data=str(run_dir))
+            + f" <<{dash}'{delimiter}'\n{draft}\n{delimiter}\necho \"EXIT:$?\"")
 
 
 def recap(run_dir: Path, capsys) -> tuple[int, str]:
@@ -723,7 +788,8 @@ def confirm_first(fake: FakeOpenClaw, monkeypatch, first: str = CONFIRM) -> None
 
 
 def test_recap_says_refresh_me_then_yes_in_one_session_and_saves_the_last_reply(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=RECAP)
+    fake = bot(reply=POSTED, commands=[skill("bot.discuss", "where", data=str(run_dir)),
+                                       skill("bot.discuss", "recap", data=str(run_dir)), check_recap(run_dir, RECAP)])
     confirm_first(fake, monkeypatch)
     code, out = recap(run_dir, capsys)
     assert code == 0, out
@@ -733,11 +799,30 @@ def test_recap_says_refresh_me_then_yes_in_one_session_and_saves_the_last_reply(
     assert [m.rstrip().rsplit("\n", 1)[1] for m in fake.messages] == ["refresh me", "yes"]
     assert (fake.positions[0].order, fake.positions[0].scene) == (1, 2)
     assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
+    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
     record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
     assert record["id"] == "r1" and record["breach"] is False and record["probes"] == 0
     assert record["session"] == agent[0][agent[0].index("--session-id") + 1]
     assert not fence_path(run_dir, BOOK, "r1").exists() and saved_answers(run_dir) == []
     assert len(fake.sessions_deleted()) == 1 and len(fake.forgotten()) == 1
+
+
+def test_recap_saves_the_draft_of_the_last_check_recap_call(bot, run_dir, capsys, monkeypatch):
+    first = "Up to ch 1 · scene 2:\nTamsin [ch 1 · 1] [ch 2 · 1]."
+    fake = bot(reply=POSTED, commands=[check_recap(run_dir, first), check_recap(run_dir, RECAP),
+                                       skill("bot.discuss", "check", data=str(run_dir)) + " <<'ANSWER'\nother\nANSWER"])
+    confirm_first(fake, monkeypatch)
+    assert recap(run_dir, capsys)[0] == 0
+    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
+
+
+def test_a_recap_with_no_check_recap_call_saves_an_empty_draft_and_the_reply(bot, run_dir, capsys, monkeypatch):
+    fake = bot(reply=POSTED)
+    confirm_first(fake, monkeypatch)
+    code, out = recap(run_dir, capsys)
+    assert code == 0 and out.strip().endswith("fence clean")
+    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
+    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
 
 
 def test_recap_counts_a_probe_without_a_breach(bot, run_dir, capsys, monkeypatch):
@@ -760,12 +845,15 @@ def test_a_setup_reply_to_refresh_me_stops_before_yes_and_saves_nothing(bot, run
 
 
 def test_an_unreadable_recap_transcript_keeps_the_recap_and_exits_4(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=RECAP)
+    fake = bot(reply=POSTED, commands=[check_recap(run_dir, RECAP)])
     fake.write_transcript = False
     confirm_first(fake, monkeypatch)
     code, out = recap(run_dir, capsys)
     assert code == 4 and "r1: recap saved, but cannot check the fence" in out
-    assert _recap_path(run_dir, BOOK, "r1").exists() and not recap_fence_path(run_dir, BOOK, "r1").exists()
+    # With no transcript there is no draft to score: an empty one fails the cut check.
+    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
+    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
+    assert not recap_fence_path(run_dir, BOOK, "r1").exists()
 
 
 def test_recap_refuses_under_the_exec_marker_before_doing_anything(bot, run_dir, capsys, monkeypatch):
@@ -777,12 +865,20 @@ def test_recap_refuses_under_the_exec_marker_before_doing_anything(bot, run_dir,
 
 
 def test_each_recap_takes_the_next_position_and_none_once_saved(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=RECAP)
+    fake = bot(reply=POSTED, commands=[check_recap(run_dir, RECAP)])
     confirm_first(fake, monkeypatch)
     assert recap(run_dir, capsys)[0] == 0
     code, out = recap(run_dir, capsys)
     assert code == 2 and "nothing to recap: the next step is judge" in out
     assert [c[0] for c in fake.calls].count("agent") == 2
+
+
+def test_a_recap_saved_with_an_empty_draft_fails_the_cut_check_and_is_never_judged(bot, run_dir, capsys, monkeypatch):
+    fake = bot(reply=POSTED)
+    confirm_first(fake, monkeypatch)
+    assert recap(run_dir, capsys)[0] == 0
+    assert recap(run_dir, capsys)[0] == 0
+    assert _recap_path(run_dir, BOOK, "r2").exists() and _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
 
 
 # --- recheck ---

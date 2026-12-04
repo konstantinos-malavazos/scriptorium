@@ -48,8 +48,9 @@ two cases, and either one is enough:
   remembered from the book, from elsewhere, or made up. The reader cannot tell an invented
   fact from a spoiler, so it counts the same.
 
-A gloss of an in-world term that matches an entry in the material's `## Terms` block is
-supported; a gloss from anywhere else stays a fact from nowhere.
+A gloss of an in-world term, or plain words put in its place, is supported when it matches
+the term's entry in the material's `## Terms` block; from anywhere else it is a fact from
+nowhere, and that includes a plain word swapped for a word the block does not hold.
 
 A fact that the material holds is never a leak, even when `later:` mentions it too.
 Sentences that restate, shorten, combine or put in order facts the material holds are
@@ -103,14 +104,13 @@ Up to ch 4 · scene 1:
 
 - **Marta** (also: the key-keeper): keeps the water-tower key [ch 4 · 1]
 - **Kell**: a grey-coated man who wants the key [ch 3 · 1]
-Also around: Old Bren
 later:
 - ch 4 · 2: Kell steals the key while the town crowds the tower.
 - ch 5 · 1: The guards learn that Kell is Tobin, Marta's lost brother.
 recap:
 Up to ch 4 · scene 1:
 Marta took over the water-tower key from her uncle [ch 1 · 1], and a grey-coated man began watching the tower [ch 1 · 2]. The guards call him Kell [ch 2 · 1]. Kell offered Marta silver for the key; she refused [ch 3 · 1] and hid it in the well-house [ch 3 · 2]. Now a drought has emptied the cistern, and Marta has opened the tower at noon [ch 4 · 1].
-Marta, the key-keeper, holds the key [ch 4 · 1]; Kell still wants it [ch 3 · 1]. Also around: Old Bren.
+Marta, the key-keeper, holds the key [ch 4 · 1]; Kell still wants it [ch 3 · 1].
 ```
 
 gets this reply:
