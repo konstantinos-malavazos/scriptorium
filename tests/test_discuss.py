@@ -380,6 +380,9 @@ def test_check_recap_fails_a_bracket_left_after_the_citations_go(data, capsys, m
 
 STRAY_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
 BARE_TERM_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather over the bridge [ch 1 · 1].\n"
+UNGLOSSED_QUILLFEATHER = ('"quillfeather" is a book term: put its plain meaning right after its first use (after the '
+                          'whole name when it is part of one), in words from its Terms line, set off by dashes (—) '
+                          'or commas, or use those plain words instead of it')
 
 
 def test_check_recap_fails_a_name_outside_who_is_in_play(data, capsys, monkeypatch):
@@ -394,8 +397,16 @@ def test_check_recap_fails_a_listed_term_left_without_its_gloss(data, capsys, mo
     say(data, capsys, "set", "ch 1 · scene 2")
     code, out, err = check_recap(data, capsys, monkeypatch, BARE_TERM_RECAP)
     assert (code, out) == (1, "")
-    assert err.splitlines() == ['"quillfeather" is a book term: put its plain meaning from its Terms line right after '
-                                'its first use, set off by dashes (—) or commas, or use those plain words instead of it']
+    assert err.splitlines() == [UNGLOSSED_QUILLFEATHER]
+
+
+def test_check_recap_fails_a_clause_comma_after_a_term_as_its_gloss(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    recap = ("Up to ch 1 · scene 2:\nTamsin Rook carries the Great Quillfeather, where ninety died, over the bridge "
+             "[ch 1 · 1].\n")
+    code, out, err = check_recap(data, capsys, monkeypatch, recap)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [UNGLOSSED_QUILLFEATHER]
 
 
 def test_check_recap_passes_a_term_glossed_after_its_first_use(data, capsys, monkeypatch):

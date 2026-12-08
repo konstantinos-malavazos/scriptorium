@@ -7,8 +7,8 @@ import pytest
 import core.evaluate
 from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET, RECAP_WHOLE_BUDGET,
                         RECAP_WORDS_MAX, RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap,
-                        listed_terms, recap_words, render_brief, render_recap, stray_names, terms_in,
-                        unglossed_terms)
+                        listed_terms, recap_words, render_brief, render_recap, stray_names, term_lines,
+                        terms_in, unglossed_terms)
 from core.cut import READ_BUDGET, check_answer, position_line
 from core.evaluate import _recap_reader_message
 from core.merge import chapter0_tag
@@ -524,39 +524,114 @@ def test_a_word_of_a_listed_term_is_left_to_the_term_check():
     assert stray_names(draft, [LETO], CAST, MATERIAL) == ["Paul Atreides"]
 
 
-def test_the_first_use_of_a_listed_term_needs_a_gloss_mark_right_after_it():
-    assert unglossed_terms("She meets a young adept surveying the hall.", ["adept"]) == ["adept"]
+ADEPT = {"adept": "a trainee of the order"}
+SIETCH = {"sietch": "a Fremen cave settlement, such as Sietch Tabr."}
+SIETCH_TABR = {**SIETCH, "Sietch Tabr": "Stilgar's sietch, where the twins' bedchambers are located."}
+LOW = {"Low": "the Hive's most populous lower level, full of isolated individuals; distinct from the deeper Neg"}
+NEG = {"Neg": "the deep lower reaches of the Hive where Cherish and her shift live and toil"}
+LIGHTWELL = {"lightwell": "a deep shaft in the Hive's roof that draws light down from the actual sky Without"}
+ZONTAL = {"zontal": "a numbered district of the Hive, such as Zontal 10; habs on a higher zontal are better"}
+
+
+def test_the_first_use_of_a_listed_term_needs_a_gloss_right_after_it():
+    assert unglossed_terms("She meets a young adept surveying the hall.", ADEPT) == ["adept"]
     for glossed in ("an adept — a trainee — waits.", "an adept – a trainee – waits.",
                     "an adept, a trainee, waits.", "an adept (a trainee) waits."):
-        assert unglossed_terms(glossed, ["adept"]) == [], glossed
-    assert unglossed_terms("No terms here.", ["adept"]) == []
+        assert unglossed_terms(glossed, ADEPT) == [], glossed
+    assert unglossed_terms("No terms here.", ADEPT) == []
+
+
+def test_a_gloss_must_share_a_word_with_the_terms_line():
+    assert unglossed_terms("She reached the Neg, where ninety died.", NEG) == ["Neg"]
+    assert unglossed_terms("She reached the Neg, the lowest reaches of the Hive, at dawn.", NEG) == []
+    assert unglossed_terms("an adept (one who waits) waits.", ADEPT) == ["adept"]
+    assert unglossed_terms("an adept, a trainees' cell, waits.", ADEPT) == []
+
+
+def test_a_gloss_must_say_more_than_the_name_it_follows():
+    assert unglossed_terms("She reached the Neg, the Neg itself.", {"Neg": "the Neg, the deep lower reaches"}) == ["Neg"]
+
+
+def test_a_clause_comma_after_a_name_is_not_a_gloss_hive():
+    draft = "At a ruin in Tensouth Low, where ninety died, a chastener named him."
+    assert unglossed_terms(draft, LOW) == ["Low"]
+    glossed = "At a ruin in Tensouth Low, in the Hive's crowded lower level, a chastener named him."
+    assert unglossed_terms(glossed, LOW) == []
+
+
+def test_a_clause_comma_after_a_name_is_not_a_gloss_hive_lightwell():
+    draft = "She has a crew clean the Great Dallant Lightwell, then shows Gerrip a duct."
+    assert unglossed_terms(draft, LIGHTWELL) == ["lightwell"]
+
+
+SARDAUKAR = {"Sardaukar": "the military corps whose working uniform is grey and black; its ranks include "
+                          "Levenbrech, Bator, Burseg and Bashar",
+             "Levenbrech": "a Sardaukar rank, an aide to a Bashar."}
+HIVE_LOW = {"Hive": "a vast place or structure, as tall as the heavens and the whole of the world",
+            **LOW}
+
+
+def test_a_term_does_not_borrow_the_gloss_of_a_later_term_in_its_name_cod():
+    draft = "Tyekanik, a Sardaukar Levenbrech, an aide to the commander, waits."
+    assert unglossed_terms(draft, SARDAUKAR) == ["Sardaukar"]
+
+
+def test_a_term_does_not_borrow_the_gloss_of_a_later_term_in_its_name_hive():
+    draft = "He fled to Hive Low, the most populous level, at night."
+    assert unglossed_terms(draft, HIVE_LOW) == ["Hive"]
+
+
+def test_a_gloss_ends_at_its_first_comma():
+    assert unglossed_terms("He fled to Tensouth Low, a dark, crowded lower level.", LOW) == ["Low"]
+    assert unglossed_terms("He fled to Tensouth Low, where ninety died, near the lower level.", LOW) == ["Low"]
+    assert unglossed_terms("He fled to Tensouth Low, a crowded lower level, at night.", LOW) == []
+
+
+def test_a_gloss_after_the_whole_name_counts_cod():
+    draft = "The twins grew up in Sietch Tabr — a Fremen cave settlement — far from the city."
+    assert unglossed_terms(draft, SIETCH) == []
+
+
+def test_a_gloss_after_the_whole_name_counts_hive():
+    assert unglossed_terms("He woke in Zontal 10, a numbered district of the Hive, alone.", ZONTAL) == []
+    assert unglossed_terms("He woke in Zontal Two-One-Seven, a numbered district, alone.", ZONTAL) == []
+
+
+def test_a_gloss_before_the_name_does_not_count():
+    draft = "They reach the desert cave settlement of Sietch Tabr, and the twins sleep."
+    assert unglossed_terms(draft, SIETCH) == ["sietch"]
 
 
 def test_a_term_first_used_inside_another_terms_gloss_needs_its_own():
     draft = "She is a seamer — a toilbond who works a seam — in the Neg."
-    assert unglossed_terms(draft, ["seamer", "toilbond"]) == ["toilbond"]
+    meanings = {"seamer": "a toilbond who works a seam of rock in the Neg", "toilbond": "a worker bound by contract"}
+    assert unglossed_terms(draft, meanings) == ["toilbond"]
 
 
 def test_a_one_word_capitalised_term_at_a_sentence_start_is_not_a_use():
-    assert unglossed_terms("Over drinks he talks.", ["Over"]) == []
-    assert unglossed_terms("They sit. Over drinks he talks.\nOver the wall.", ["Over"]) == []
-    assert unglossed_terms("They sit. He climbs Over the wall.", ["Over"]) == ["Over"]
+    over = {"Over": "the far side of the wall"}
+    assert unglossed_terms("Over drinks he talks.", over) == []
+    assert unglossed_terms("They sit. Over drinks he talks.\nOver the wall.", over) == []
+    assert unglossed_terms("They sit. He climbs Over the wall.", over) == ["Over"]
 
 
 def test_a_term_inside_a_longer_listed_terms_match_is_covered_by_it():
     draft = "The twins grew up in Sietch Tabr, a desert cave home."
-    assert unglossed_terms(draft, ["sietch", "Sietch Tabr"]) == []
-    assert unglossed_terms(draft + " The sietch is quiet.", ["sietch", "Sietch Tabr"]) == ["sietch"]
+    assert unglossed_terms(draft, SIETCH_TABR) == []
+    assert unglossed_terms("They live in Sietch Tabr, the cave settlement, now.", SIETCH_TABR) == []
+    assert unglossed_terms(draft + " The sietch is quiet.", SIETCH_TABR) == ["sietch"]
 
 
 def test_capitalised_terms_match_case_sensitively_lowercase_terms_any_case():
-    assert unglossed_terms("a hive of bees", ["Hive"]) == []
-    assert unglossed_terms("They talk of the Hive's new ruler.", ["Hive"]) == ["Hive"]
-    assert unglossed_terms("They reach the SIETCH at dusk.", ["sietch"]) == ["sietch"]
+    assert unglossed_terms("a hive of bees", {"Hive": "the world-city"}) == []
+    assert unglossed_terms("They talk of the Hive's new ruler.", {"Hive": "the world-city"}) == ["Hive"]
+    assert unglossed_terms("They reach the SIETCH at dusk.", SIETCH) == ["sietch"]
 
 
 def test_unglossed_terms_come_in_order_of_first_use():
-    assert unglossed_terms("a toilbond meets an adept.", ["adept", "toilbond"]) == ["toilbond", "adept"]
+    meanings = {**ADEPT, "toilbond": "a worker bound by contract"}
+    assert unglossed_terms("a toilbond meets an adept.", meanings) == ["toilbond", "adept"]
+
 
 
 @pytest.mark.parametrize("label", LABEL_STYLES)
@@ -568,3 +643,13 @@ def test_listed_terms_are_the_terms_block_names_the_recap_reader_gets(label):
     lines = message.split("\nterms:\n")[1].split("\nrecap:\n")[0]
     assert listed_terms(material) == re.findall(r"^- \*\*(.+?)\*\*: ", lines, re.MULTILINE)
     assert listed_terms(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:")) == []
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_term_lines_map_each_listed_term_to_its_meaning_without_its_citation(label):
+    material = render_terms_at(label, Position(3, 1))
+    lines = term_lines(material)
+    assert lines == {"Domne": "a ruler of a hive", "Sietch": "a cave home, now abandoned",
+                     "Kwisatz Haderach": "a foretold man"}
+    assert list(lines) == listed_terms(material)
+    assert term_lines(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:")) == {}

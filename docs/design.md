@@ -307,8 +307,10 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     `bot.discuss check --recap`. That runs the same check as any answer, and also rejects
     a known character outside who is in play (by any word of their name or aka that is not
     shared with someone in play or used in lowercase by the material) and a `## Terms` word
-    whose first use has no gloss mark right after it, and a recap over 400 words after its
-    first line once the citations go, counted as the score counts them. On a pass it
+    whose first use has no gloss right after it (a gloss is words from the term's line,
+    set off by a dash, comma or bracket after the whole name it sits in), and a recap
+    over 400 words after its first line once the citations go, counted as the score
+    counts them. On a pass it
     prints the draft with every `[...]` removed and the spacing tidied; the bot posts
     exactly that, and after two failed rewrites it posts the "couldn't write" line.
     Answers keep their citations.

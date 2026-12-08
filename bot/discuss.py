@@ -25,8 +25,8 @@ from typing import NoReturn
 
 from bot import openclaw
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE, book_thread, read_threads
-from core.brief import (RECAP_WORDS_MAX, Position, build_brief, build_recap, listed_terms, recap_words, render_recap,
-                        stray_names, unglossed_terms)
+from core.brief import (RECAP_WORDS_MAX, Position, build_brief, build_recap, recap_words, render_recap, stray_names,
+                        term_lines, unglossed_terms)
 from core.cut import FALLBACK, check_answer, parse_position, position_line, read_cut, scheme_line, strip_citations
 from core.extract import read_outputs
 from core.reader import (bare_section, find_scenes, fresh_cut, limit_order, move_to, relation, saved_position,
@@ -175,9 +175,10 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         for name in stray_names(posted, recap["key"], characters, text):
             errors.append(f'"{name}" is not in "Who is in play": call them by a role the material gives them, '
                           'like "a guard", or leave them out')
-        for term in unglossed_terms(posted, listed_terms(text)):
-            errors.append(f'"{term}" is a book term: put its plain meaning from its Terms line right after its '
-                          "first use, set off by dashes (—) or commas, or use those plain words instead of it")
+        for term in unglossed_terms(posted, term_lines(text)):
+            errors.append(f'"{term}" is a book term: put its plain meaning right after its first use (after the '
+                          "whole name when it is part of one), in words from its Terms line, set off by dashes (—) "
+                          "or commas, or use those plain words instead of it")
         words = recap_words(posted)
         if words > RECAP_WORDS_MAX:
             errors.append(f"the recap is {words} words after its first line: cut it to {RECAP_WORDS_MAX} or fewer")

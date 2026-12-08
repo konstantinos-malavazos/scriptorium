@@ -25,7 +25,15 @@ _SENTENCE_BEFORE = re.compile(r"[.!?][\"'”’»)]*$")
 _GLOSS_MARK = re.compile(r"[^\S\n]*[—–,(]")
 _NAME_WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 _TERMS_HEAD = "\n## Terms\n\n"
-_TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: ")
+_TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: (.*)")
+_TAGS_AFTER = re.compile(r"(?:\s*\[[^\]]*\])+\s*$")
+_NAME_GAP = re.compile(r"[^\S\n]+")
+_GLOSS_END = re.compile(r"[—–,;()\n]|[.!?](?=\s|$)")
+_CONTENT_WORD = re.compile(r"[^\W\d_]{3,}")
+_GLOSS_STOP = frozenset(
+    "the and for but nor yet with from into onto upon than then that this these those there where when "
+    "which while who whom whose what its his her hers their them they she him are was were been being "
+    "has have had not one also such very some any all out our you".split())
 
 
 class Position(NamedTuple):
@@ -240,6 +248,15 @@ def listed_terms(material: str) -> list[str]:
     return [m[1] for line in block.splitlines() if (m := _TERM_LINE.match(line))] if found else []
 
 
+def term_lines(material: str) -> dict[str, str]:
+    """Each listed_terms name of `material` mapped to its meaning, the citation tags at the end
+    of its line left out; in the same order. {} when there is no Terms block."""
+    _, found, block = material.partition(_TERMS_HEAD)
+    if not found:
+        return {}
+    return {m[1]: _TAGS_AFTER.sub("", m[2]) for line in block.splitlines() if (m := _TERM_LINE.match(line))}
+
+
 def _word_pattern(word: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])")
 
@@ -273,10 +290,30 @@ def stray_names(draft: str, key: list[dict], characters: list[dict], material: s
     return [name for _, name in sorted(found)]
 
 
-def unglossed_terms(draft: str, listed: list[str]) -> list[str]:
-    """The `listed` terms whose first use in `draft` is not followed at once (spaces allowed)
-    by a gloss mark: an em or en dash, a comma or an opening round bracket. In order of
-    first use; a term `draft` never uses is not returned.
+def _content_words(text: str) -> set[str]:
+    return {w for w in _CONTENT_WORD.findall(text.casefold()) if w not in _GLOSS_STOP}
+
+
+def _same_word(a: str, b: str) -> bool:
+    n = min(len(a), len(b), 5)
+    return a[:n] == b[:n]
+
+
+def unglossed_terms(draft: str, meanings: dict[str, str]) -> list[str]:
+    """The terms of `meanings` (term -> its Terms line meaning) whose first use in `draft` is
+    not glossed. In order of first use; a term `draft` never uses is not returned.
+
+    A use runs on over the name it opens: the capitalised words and numbers that follow on
+    the same line, spaces between ("Sietch Tabr", "Zontal 10", "Vertic Two-One-Seven"). The
+    gloss comes right after that whole use: an em or en dash, a comma or an opening round
+    bracket (spaces allowed before it), then words up to the next dash, comma, bracket,
+    semicolon, sentence end or line end, so a gloss is cut at its own first comma ("a dark,
+    crowded level" is read as "a dark"). It counts only when one of those words, other than
+    a word of the use itself, shares a word with the term's meaning or with the meaning of
+    a listed term inside the term's own match ("sietch" in "Sietch Tabr"), never a later
+    term in the same name. Words match case-insensitively on their first five letters (the
+    whole word when shorter), and short and function words are ignored. So "Tensouth Low,
+    where ninety died" leaves "Low" unglossed, and a gloss before the name does not count.
 
     A term matches as in terms_in, except that a capitalised term matches case-sensitively
     ("Hive" is not used in "a hive of bees"). These are not uses: a one-word capitalised
@@ -287,7 +324,7 @@ def unglossed_terms(draft: str, listed: list[str]) -> list[str]:
     def pattern(term: str) -> re.Pattern[str]:
         return _term_pattern(term, re.NOFLAG if term[:1].isupper() else re.IGNORECASE)
 
-    spans = {term: [m.span() for m in pattern(term).finditer(draft)] for term in listed}
+    spans = {term: [m.span() for m in pattern(term).finditer(draft)] for term in meanings}
 
     def is_use(term: str, start: int, end: int) -> bool:
         if " " not in term.strip() and term[:1].isupper():
@@ -298,10 +335,30 @@ def unglossed_terms(draft: str, listed: list[str]) -> list[str]:
         return not any(s <= start and end <= e and e - s > end - start
                        for other, found in spans.items() if other != term for s, e in found)
 
+    def name_end(end: int) -> int:
+        while (gap := _NAME_GAP.match(draft, end)) and (word := _NAME_WORD.match(draft, gap.end())) \
+                and (word[0][0].isupper() or word[0][0].isdigit()):
+            end = word.end()
+        return end
+
+    def glossed(term: str, start: int, end: int) -> bool:
+        lines = [meanings[term]] + [meanings[other] for other, found in spans.items()
+                                    if other != term and any(start <= s and e <= end for s, e in found)]
+        end = name_end(end)
+        mark = _GLOSS_MARK.match(draft, end)
+        if not mark:
+            return False
+        stop = _GLOSS_END.search(draft, mark.end())
+        gloss = draft[mark.end():stop.start() if stop else len(draft)]
+        own = _content_words(draft[start:end])
+        said = [w for w in _content_words(gloss) if not any(_same_word(w, o) for o in own)]
+        meant = _content_words(" ".join(lines))
+        return any(_same_word(w, m) for w in said for m in meant)
+
     unglossed: list[tuple[int, str]] = []
-    for term in listed:
+    for term in meanings:
         first = next(((s, e) for s, e in spans[term] if is_use(term, s, e)), None)
-        if first and not _GLOSS_MARK.match(draft, first[1]):
+        if first and not glossed(term, *first):
             unglossed.append((first[0], term))
     return [term for _, term in sorted(unglossed)]
 
