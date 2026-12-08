@@ -419,6 +419,13 @@ def test_check_recap_passes_a_term_glossed_after_its_first_use(data, capsys, mon
                    "\n\nAsk me about anyone else.")
 
 
+def test_check_recap_passes_a_term_glossed_where_it_opens_a_sentence_and_used_bare_later(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    recap = ("Up to ch 1 · scene 2:\nIt starts at the bridge. Quillfeather, a thing from ch 1, is what Tamsin Rook "
+             "carries [ch 1 · 1]. Everyone expects quillfeather to cross the bridge with her [ch 1 · 1].\n")
+    assert check_recap(data, capsys, monkeypatch, recap)[0] == 0
+
+
 @pytest.mark.parametrize("answer", [STRAY_RECAP, BARE_TERM_RECAP])
 def test_check_recap_rules_on_names_and_terms_leave_answers_alone(data, capsys, monkeypatch, answer):
     say(data, capsys, "set", "ch 1 · scene 2")
@@ -539,7 +546,7 @@ def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printe
     assert "full sentences in short paragraphs, never notes or fragments" in recapping
     assert "open with one or two sentences on where the reader is" in recapping
     assert "introduce each one by who they are the first time you name them" in recapping
-    assert "then two or three sentences on the whole story before the latest sections" in recapping
+    assert "then two or three full sentences on the earlier story" in recapping
     assert "told through what the people in \"Who is in play\" do, not scene by scene" in recapping
     assert "name only the people in \"Who is in play\": introduce each one" in recapping
     assert "Anyone else is a role (\"a guard\") or left out; never write a list of bare names" in recapping
@@ -555,6 +562,10 @@ def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printe
             "reply as in step 4 of \"Answering\".") in recapping
     assert re.search(r"python3 -m bot\.discuss check --recap --thread .* <<'ANSWER'$", text, re.MULTILINE)
     assert "Also around:" not in recapping
+
+
+def test_the_skill_offers_no_stand_alone_signpost_for_the_earlier_story():
+    assert "whole story before the latest sections" not in SKILL.read_text(encoding="utf-8")
 
 
 def test_the_skill_runs_one_command_per_exec_call_and_never_the_terminal_tool():

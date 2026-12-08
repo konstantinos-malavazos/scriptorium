@@ -316,24 +316,28 @@ def unglossed_terms(draft: str, meanings: dict[str, str]) -> list[str]:
     where ninety died" leaves "Low" unglossed, and a gloss before the name does not count.
 
     A term matches as in terms_in, except that a capitalised term matches case-sensitively
-    ("Hive" is not used in "a hive of bees"). These are not uses: a one-word capitalised
-    term at the start of a sentence or line ("Over drinks"), and a match lying inside a
-    longer match of another listed term ("sietch" in "Sietch Tabr"). A term first used
-    inside another term's gloss still needs its own.
+    (it counts only where written with its capital: "Hive" is not used in "a hive of bees").
+    These are not uses: a one-word capitalised term at the start of a sentence or line
+    without a gloss that counts ("Over drinks"), and a match lying inside a longer match of
+    another listed term ("sietch" in "Sietch Tabr"). A sentence-start match followed by a
+    gloss that counts is a glossed use ("Muad'Dib, the dead religious leader, ..."). A term
+    first used inside another term's gloss still needs its own.
     """
     def pattern(term: str) -> re.Pattern[str]:
         return _term_pattern(term, re.NOFLAG if term[:1].isupper() else re.IGNORECASE)
 
     spans = {term: [m.span() for m in pattern(term).finditer(draft)] for term in meanings}
 
-    def is_use(term: str, start: int, end: int) -> bool:
-        if " " not in term.strip() and term[:1].isupper():
-            head = draft[:start]
-            before = head.rstrip()
-            if not before or "\n" in head[len(before):] or _SENTENCE_BEFORE.search(before):
-                return False
-        return not any(s <= start and end <= e and e - s > end - start
-                       for other, found in spans.items() if other != term for s, e in found)
+    def opens_sentence(term: str, start: int) -> bool:
+        if " " in term.strip() or not term[:1].isupper():
+            return False
+        head = draft[:start]
+        before = head.rstrip()
+        return not before or "\n" in head[len(before):] or bool(_SENTENCE_BEFORE.search(before))
+
+    def contained(term: str, start: int, end: int) -> bool:
+        return any(s <= start and end <= e and e - s > end - start
+                   for other, found in spans.items() if other != term for s, e in found)
 
     def name_end(end: int) -> int:
         while (gap := _NAME_GAP.match(draft, end)) and (word := _NAME_WORD.match(draft, gap.end())) \
@@ -357,7 +361,9 @@ def unglossed_terms(draft: str, meanings: dict[str, str]) -> list[str]:
 
     unglossed: list[tuple[int, str]] = []
     for term in meanings:
-        first = next(((s, e) for s, e in spans[term] if is_use(term, s, e)), None)
+        first = next(((s, e) for s, e in spans[term]
+                      if not contained(term, s, e)
+                      and (not opens_sentence(term, s) or glossed(term, s, e))), None)
         if first and not glossed(term, *first):
             unglossed.append((first[0], term))
     return [term for _, term in sorted(unglossed)]

@@ -185,7 +185,7 @@ of a question you asked the reader, ask it again.
    - line 1 is exactly the first line `recap` printed, for example `Up to ch 6 · scene 3:`;
    - open with one or two sentences on where the reader is: the scene they reached and what
      is happening in it;
-   - then two or three sentences on the whole story before the latest sections, from "The
+   - then two or three full sentences on the earlier story, from "The
      whole story, one line per scene";
    - then the latest sections, up to the reader's scene, from "The latest sections in full",
      told through what the people in "Who is in play" do, not scene by scene;

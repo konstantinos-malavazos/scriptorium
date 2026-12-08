@@ -615,6 +615,52 @@ def test_a_one_word_capitalised_term_at_a_sentence_start_is_not_a_use():
     assert unglossed_terms("They sit. He climbs Over the wall.", over) == ["Over"]
 
 
+MUAD_DIB = {"Muad'Dib": "the Mahdi of all the Fremen, the dead religious leader who was Paul Atreides "
+                        "and whose children are Leto and Ghanima."}
+FREMEN = {"Fremen": "the people of Dune/Arrakis, whose traditions include water discipline and who followed "
+                    "Muad'Dib as the Mahdi."}
+
+
+def test_a_glossed_one_word_term_at_a_sentence_start_is_its_glossed_first_use_cod():
+    draft = ("The whole story before that. Muad'Dib, the dead religious leader who was Paul Atreides, "
+             "left twin children. Alia, walking the roof garden of Muad'Dib's Keep, is overwhelmed. "
+             "The Preacher has come to Arrakeen while crowds whisper that he may be Muad'Dib returned.")
+    assert unglossed_terms(draft, MUAD_DIB) == []
+    assert unglossed_terms("It ends. Muad'Dib, the dead religious leader, left. He may be Muad'Dib returned.",
+                           MUAD_DIB) == []
+
+
+def test_a_glossed_one_word_term_at_a_sentence_start_is_its_glossed_first_use_hive():
+    domne = {"Domne": "the overmost power and title of the Hive's ruler, the lord governor"}
+    assert unglossed_terms("They sit. Domne, the lord governor, listens. Later the Domne rises.", domne) == []
+
+
+def test_an_unglossed_one_word_term_at_a_sentence_start_is_still_not_a_use():
+    over = {"Over": "the local term for the Hive's upper levels"}
+    assert unglossed_terms("Over drinks they talked. Later the Over, the upper levels, wept.", over) == []
+
+
+def test_a_term_inside_a_verbatim_gloss_of_another_term_still_needs_its_own_cod():
+    draft = "Before that, Muad'Dib, the Mahdi of all the Fremen, is dead."
+    assert unglossed_terms(draft, {**MUAD_DIB, **FREMEN}) == ["Fremen"]
+
+
+def test_a_term_inside_a_longer_listed_name_at_a_sentence_start_is_not_a_use_cod():
+    bashar = {"Bashar": "a Sardaukar officer rank, above Burseg",
+              "Bashar Aide": "a rank in the old Imperial Sardaukar, aide to a Bashar"}
+    start = "It ends. Bashar Aide, a rank in the old Imperial Sardaukar, is his title. Later the Bashar waits."
+    middle = "It ends. His title is Bashar Aide, a rank in the old Imperial Sardaukar. Later the Bashar waits."
+    assert unglossed_terms(start, bashar) == ["Bashar"]
+    assert unglossed_terms(middle, bashar) == ["Bashar"]
+
+
+def test_a_term_inside_a_longer_listed_name_at_a_sentence_start_is_not_a_use_hive():
+    hive = {"Hive": "a vast place or structure, as tall as the heavens and the whole of the world",
+            "Hive Low": "the Hive's most populous lower level"}
+    draft = "They fled. Hive Low, a vast crowded level, took them in. Later the Hive shook."
+    assert unglossed_terms(draft, hive) == ["Hive"]
+
+
 def test_a_term_inside_a_longer_listed_terms_match_is_covered_by_it():
     draft = "The twins grew up in Sietch Tabr, a desert cave home."
     assert unglossed_terms(draft, SIETCH_TABR) == []

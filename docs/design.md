@@ -308,7 +308,9 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     a known character outside who is in play (by any word of their name or aka that is not
     shared with someone in play or used in lowercase by the material) and a `## Terms` word
     whose first use has no gloss right after it (a gloss is words from the term's line,
-    set off by a dash, comma or bracket after the whole name it sits in), and a recap
+    set off by a dash, comma or bracket after the whole name it sits in; a capitalised term
+    counts only where written with its capital, and a one-word one opening a sentence counts
+    as a use only when a gloss follows it there), and a recap
     over 400 words after its first line once the citations go, counted as the score
     counts them. On a pass it
     prints the draft with every `[...]` removed and the spacing tidied; the bot posts

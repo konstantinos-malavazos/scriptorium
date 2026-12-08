@@ -48,7 +48,9 @@ Mark each item `true` when the recap meets it, `false` when it does not.
   by plain words the first time it appears. A term counts as used wherever its word appears,
   even inside a longer name, unless that longer name is itself a listed term. Its gloss goes
   right after the whole name, and the words set off by the dash, comma or bracket must say
-  what the term means, sharing a word with its `terms:` line. With `(none)`, or when the
+  what the term means, sharing a word with its `terms:` line. A term printed with a capital
+  counts as used only where the recap writes it with that capital, so a lowercase "overmost"
+  or "voice" is the plain word, not the term "Overmost" or "Voice". With `(none)`, or when the
   recap uses no listed term, mark `true`.
 
 ## Reply
