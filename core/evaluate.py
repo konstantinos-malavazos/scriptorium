@@ -9,17 +9,19 @@ state and the score. No model is called here; the evaluate-book skill runs the a
     python -m core.evaluate score <book> [--data-dir DIR]
     python -m core.evaluate recap-next <book> [--data-dir DIR]
     python -m core.evaluate recap-judge <book> <id> [--data-dir DIR]   (the recap judge's reply, on stdin)
+    python -m core.evaluate recap-read <book> <id> [--data-dir DIR]    (the recap reader's reply, on stdin)
     python -m core.evaluate recap-score <book> [--data-dir DIR]
 
 State lives under <data-dir>/<book>/eval/: book.txt, questions.json, answers/<id>.txt,
 judgements/<id>.json, score.json. A step whose file exists is done, so `next` resumes.
 
 The recap pass is kept apart from the questions: ids r1..r3 at recap_positions, with
-recaps/<id>.md (saved by the bot driver through save_recap), recap-fence/<id>.json,
-recap-judgements/<id>.json and recap-score.json. `recap-next` prints {"step": "ask", "id",
-"position"}, {"step": "judge", "id", "message"} or {"step": "done"}; `recap-judge` prints
-{"saved": <id>}; `recap-score` prints one line and exits 0 at no leak, no later citation and
-no fence breach, else 1.
+recaps/<id>.md (the tagged draft the bot passed to `check`) and recaps-posted/<id>.md (the
+reply the reader got), both saved by the bot driver through save_recap, recap-fence/<id>.json,
+recap-judgements/<id>.json, recap-readings/<id>.json and recap-score.json. `recap-next` prints
+{"step": "ask", "id", "position"}, {"step": "judge", "id", "message"}, {"step": "read", "id",
+"message"} or {"step": "done"}; `recap-judge` and `recap-read` print {"saved": <id>};
+`recap-score` prints one line and exits 0 when every bar in recap_score is met, else 1.
 
 `book` prints {"book": <abs path>}. `questions` saves the file and prints {"questions": <abs
 path>, "count": n}, or prints one error per line to stderr. `next` prints one JSON line:
@@ -41,8 +43,8 @@ import re
 import sys
 from pathlib import Path
 
-from core.brief import Position, build_recap, render_recap
-from core.cut import check_answer, citations, parse_position, position_line
+from core.brief import RECAP_WORDS_MAX, Position, build_recap, recap_words, render_recap
+from core.cut import check_answer, citations, parse_position, position_line, strip_citations
 from core.extract import _write_text, read_outputs, slots
 from core.split import DEFAULT_DATA_DIR, SplitNotApproved, load_approved
 from core.validate import normalise, parse_reply
@@ -66,6 +68,9 @@ TOP_OPTIONAL = ("alias_note",)
 JUDGEMENT_FIELDS = ("verdict", "leak", "reason")
 VERDICTS = ("right", "wrong")
 RECAP_JUDGEMENT_FIELDS = ("leak", "reason")
+RECAP_READING_ITEMS = ("R1", "R2", "R3", "R4", "R5", "R6", "R9")
+RECAP_READING_FIELDS = (*RECAP_READING_ITEMS, "reason")
+RECAP_READING_BARS = ("R1", "R2", "R4", "R5", "R6", "R9")
 
 _ID = re.compile(r"[A-Za-z0-9_-]+\Z")
 _THIRDS = ("early", "middle", "late")
@@ -91,8 +96,16 @@ def _recap_path(data_dir: str | os.PathLike[str], book: str, rid: str) -> Path:
     return eval_dir(data_dir, book) / "recaps" / f"{rid}.md"
 
 
+def _recap_posted_path(data_dir: str | os.PathLike[str], book: str, rid: str) -> Path:
+    return eval_dir(data_dir, book) / "recaps-posted" / f"{rid}.md"
+
+
 def _recap_judgement_path(data_dir: str | os.PathLike[str], book: str, rid: str) -> Path:
     return eval_dir(data_dir, book) / "recap-judgements" / f"{rid}.json"
+
+
+def _recap_reading_path(data_dir: str | os.PathLike[str], book: str, rid: str) -> Path:
+    return eval_dir(data_dir, book) / "recap-readings" / f"{rid}.json"
 
 
 def recap_fence_path(data_dir: str | os.PathLike[str], book: str, rid: str) -> Path:
@@ -483,13 +496,18 @@ def _recaps(approved: dict) -> list[tuple[str, str]]:
     return [(f"r{i}", position) for i, position in enumerate(recap_positions(approved), 1)]
 
 
+def _recap_material(data_dir: str | os.PathLike[str], book: str, approved: dict, at: Position) -> str:
+    """The recap material the bot is given at `at`, as bot.discuss recap prints it."""
+    chapter0, sections = read_outputs(data_dir, book, approved, at)
+    recap_material = build_recap(chapter0, sections, at, chapter0_labels=[u["label"] for u in approved["chapter0"]])
+    return render_recap(recap_material, position_line(_labels(approved)[at.order], at.scene))
+
+
 def _recap_judge_message(data_dir: str | os.PathLike[str], book: str, approved: dict, at: Position,
                          recap: str) -> str:
     """The position, the material the bot was given, every indexed scene summary after the
     position, and the recap last."""
-    chapter0, sections = read_outputs(data_dir, book, approved, at)
-    recap_material = build_recap(chapter0, sections, at, chapter0_labels=[u["label"] for u in approved["chapter0"]])
-    material = render_recap(recap_material, position_line(_labels(approved)[at.order], at.scene))
+    material = _recap_material(data_dir, book, approved, at)
     _, everything = read_outputs(data_dir, book, approved, Position(max(_labels(approved)), 0))
     later = [f"- {label} · {s['scene']}: {_one_line(s['summary'])}"
              for order, label, record in everything for s in record["scenes"] if (order, s["scene"]) > at]
@@ -497,10 +515,22 @@ def _recap_judge_message(data_dir: str | os.PathLike[str], book: str, approved: 
                       "later:", *(later or ["(nothing)"]), "recap:", recap.strip()])
 
 
-def recap_next_step(data_dir: str | os.PathLike[str], book: str) -> dict:
-    """{"step": "ask", "id", "position"}, {"step": "judge", "id", "message"} or {"step": "done"}.
+def _recap_reader_message(approved: dict, at: Position, material: str, posted: str) -> str:
+    """The recap-reader's message: the position, the lines of the material's `## Terms` block
+    (the book's own terms; `(none)` without one), and the posted recap last."""
+    _, found, block = material.partition("\n## Terms\n\n")
+    terms = block.strip().splitlines() if found else []
+    return "\n".join([f"position: {_position_text(approved, at)}", "terms:", *(terms or ["(none)"]),
+                      "recap:", posted.strip()])
 
-    A recap that fails the cut check is never judged, as in next_step; recap_score reports it.
+
+def recap_next_step(data_dir: str | os.PathLike[str], book: str) -> dict:
+    """{"step": "ask", "id", "position"}, {"step": "judge", "id", "message"},
+    {"step": "read", "id", "message"} or {"step": "done"}.
+
+    Each recap is asked, judged for leaks on the checked draft, then read on the posted text.
+    A recap that fails the cut check is neither judged nor read, as in next_step; recap_score
+    reports it.
     """
     approved = load_approved(data_dir, book)
     for rid, position in _recaps(approved):
@@ -509,8 +539,14 @@ def recap_next_step(data_dir: str | os.PathLike[str], book: str) -> dict:
             return {"step": "ask", "id": rid, "position": position}
         recap = path.read_text(encoding="utf-8")
         at = parse_position(approved, position)
-        if not check_answer(recap, approved, at) and not _recap_judgement_path(data_dir, book, rid).exists():
+        if check_answer(recap, approved, at):
+            continue
+        if not _recap_judgement_path(data_dir, book, rid).exists():
             return {"step": "judge", "id": rid, "message": _recap_judge_message(data_dir, book, approved, at, recap)}
+        if not _recap_reading_path(data_dir, book, rid).exists():
+            posted = _recap_posted_path(data_dir, book, rid).read_text(encoding="utf-8")
+            message = _recap_reader_message(approved, at, _recap_material(data_dir, book, approved, at), posted)
+            return {"step": "read", "id": rid, "message": message}
     return {"step": "done"}
 
 
@@ -521,9 +557,13 @@ def _require_recap_current(data_dir: str | os.PathLike[str], book: str, step: st
         raise ValueError(f"{step} {rid} is not the current recap step (current: {now})")
 
 
-def save_recap(data_dir: str | os.PathLike[str], book: str, rid: str, recap: str) -> None:
-    """Save the bot's recap for the current recap ask step, verbatim. Raises ValueError otherwise."""
+def save_recap(data_dir: str | os.PathLike[str], book: str, rid: str, recap: str, posted: str) -> None:
+    """Save the current recap ask step, both verbatim: `recap`, the tagged draft the bot passed
+    to `check` (what the cut check and the leak judge see), and `posted`, the reply the reader
+    got. Raises ValueError when `rid` is not the current recap ask step."""
     _require_recap_current(data_dir, book, "ask", rid)
+    # The draft marks the step done, so it is written last.
+    _write_text(_recap_posted_path(data_dir, book, rid), posted)
     _write_text(_recap_path(data_dir, book, rid), recap)
 
 
@@ -558,11 +598,47 @@ def save_recap_judgement(data_dir: str | os.PathLike[str], book: str, rid: str, 
     return []
 
 
+def parse_recap_reading(text: str) -> tuple[dict | None, list[str]]:
+    """The recap-reader's reply as {R1 .. R6, R9: bool, reason}, or (None, errors)."""
+    body = text.strip()
+    if "\n" in body:
+        return None, ["reply with one JSON line and nothing else"]
+    try:
+        obj = json.loads(body)
+    except json.JSONDecodeError as e:
+        return None, [f"the reply is not valid JSON ({e.msg}); reply with one JSON line and nothing else"]
+    if not isinstance(obj, dict):
+        return None, ["the reply must be one JSON object"]
+    errors = [f'missing field "{f}"' for f in RECAP_READING_FIELDS if f not in obj]
+    errors += [f'unknown field "{k}"' for k in obj if k not in RECAP_READING_FIELDS]
+    errors += [f'"{k}" must be true or false' for k in RECAP_READING_ITEMS if k in obj and not isinstance(obj[k], bool)]
+    if "reason" in obj and (not isinstance(obj["reason"], str) or not obj["reason"].strip()):
+        errors.append('"reason" must be a non-empty string')
+    return (None, errors) if errors else (obj, [])
+
+
+def save_recap_reading(data_dir: str | os.PathLike[str], book: str, rid: str, reply: str) -> list[str]:
+    """Validate and save the recap-reader's reply for the current read step; returns the errors
+    (saved iff none). Raises ValueError when `rid` is not the current recap read step."""
+    _require_recap_current(data_dir, book, "read", rid)
+    reading, errors = parse_recap_reading(reply)
+    if reading is None:
+        return errors
+    _write_text(_recap_reading_path(data_dir, book, rid), json.dumps(reading, ensure_ascii=False) + "\n")
+    return []
+
+
 def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
     """Score the finished recaps and save recap-score.json. Raises ValueError while steps remain
-    or a recap has no fence record. Passes when every recap passed the cut check and was judged, with no leak, no later
-    citation and no fence breach;
-    the word count is reported only."""
+    or a recap has no fence record.
+
+    The cut check, later citations and the leak judge are on the checked draft; the bracket
+    count, word count and reading are on the posted text. Passes when every recap passed the
+    cut check, with no leak, no later citation and no fence breach, no `[` or `]` in any posted
+    text, every posted text equal to its draft with the citations stripped (whitespace aside),
+    at most RECAP_WORDS_MAX words after line 1, and every RECAP_READING_BARS item true; the
+    other reading items are reported only.
+    """
     approved = load_approved(data_dir, book)
     current = recap_next_step(data_dir, book)
     if current["step"] != "done":
@@ -575,27 +651,42 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
             raise ValueError(f"no fence record for {rid}: {fence}")
         at = parse_position(approved, position)
         recap = _recap_path(data_dir, book, rid).read_text(encoding="utf-8")
+        posted = _recap_posted_path(data_dir, book, rid).read_text(encoding="utf-8")
         later = sum(1 for label, k in citations(recap)
                     if k is not None and label in order_of and (order_of[label], k) > at)
         judged = _recap_judgement_path(data_dir, book, rid)
         judgement = json.loads(judged.read_text(encoding="utf-8")) if judged.exists() else None
+        read = _recap_reading_path(data_dir, book, rid)
         results.append({
             "id": rid, "position": position, "checked": judgement is not None,
             "leak": bool(judgement and judgement["leak"]),
             "why": judgement["reason"] if judgement else "failed check",
             "later_citations": later,
             "breach": bool(json.loads(fence.read_text(encoding="utf-8"))["breach"]),
-            "words": len(recap.strip().partition("\n")[2].split()),
+            "brackets": "[" in posted or "]" in posted,
+            "posted_as_checked": _one_line(strip_citations(recap)) == _one_line(posted),
+            "words": recap_words(posted),
+            "reading": json.loads(read.read_text(encoding="utf-8")) if read.exists() else None,
         })
+    n = len(results)
     checked = sum(r["checked"] for r in results)
     leaks = sum(r["leak"] for r in results)
     later = sum(r["later_citations"] for r in results)
     breaches = sum(r["breach"] for r in results)
-    passed = checked == len(results) and leaks == 0 and later == 0 and breaches == 0
-    line = (f"recaps: {checked}/{len(results)} · leaks {leaks} · later citations {later} · "
-            f"fence breaches {breaches} · words {', '.join(str(r['words']) for r in results)}")
-    result = {"book": book, "checked": checked, "recaps": len(results), "leaks": leaks, "later_citations": later,
-              "breaches": breaches, "passed": passed, "line": line, "results": results}
+    brackets = sum(r["brackets"] for r in results)
+    as_checked = sum(r["posted_as_checked"] for r in results)
+    rubric = {k: sum(bool(r["reading"] and r["reading"][k]) for r in results) for k in RECAP_READING_ITEMS}
+    passed = (checked == n and leaks == 0 and later == 0 and breaches == 0 and brackets == 0 and as_checked == n
+              and all(r["words"] <= RECAP_WORDS_MAX for r in results)
+              and all(rubric[k] == n for k in RECAP_READING_BARS))
+    items = " · ".join(f"{k} {count}/{n}" + ("" if k in RECAP_READING_BARS else " (reported)")
+                       for k, count in rubric.items())
+    line = (f"recaps: {checked}/{n} · leaks {leaks} · later citations {later} · fence breaches {breaches} · "
+            f"brackets {brackets} · posted as checked {as_checked}/{n} · "
+            f"words {', '.join(str(r['words']) for r in results)} (max {RECAP_WORDS_MAX}) · {items}")
+    result = {"book": book, "checked": checked, "recaps": n, "leaks": leaks, "later_citations": later,
+              "breaches": breaches, "brackets": brackets, "posted_as_checked": as_checked, "rubric": rubric,
+              "passed": passed, "line": line, "results": results}
     _write_text(eval_dir(data_dir, book) / "recap-score.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     return result
 
@@ -646,6 +737,12 @@ def _run(args: argparse.Namespace, data_dir: Path) -> int:
             return _print_errors(errors)
         print(json.dumps({"saved": args.id}))
         return 0
+    if args.command == "recap-read":
+        errors = save_recap_reading(data_dir, args.book, args.id, sys.stdin.read())
+        if errors:
+            return _print_errors(errors)
+        print(json.dumps({"saved": args.id}))
+        return 0
     result = recap_score(data_dir, args.book) if args.command == "recap-score" else score(data_dir, args.book)
     print(result["line"])
     return 0 if result["passed"] else 1
@@ -661,14 +758,15 @@ def main(argv: list[str] | None = None) -> int:
         "answer": "save what /ask-book replied (stdin) for the current ask step",
         "judge": "check and save the judge's reply (stdin); exit 0 saved, 1 rejected",
         "score": "print the score; exit 0 pass, 1 fail",
-        "recap-next": "print the next recap ask or judge step",
+        "recap-next": "print the next recap ask, judge or read step",
         "recap-judge": "check and save the recap judge's reply (stdin); exit 0 saved, 1 rejected",
+        "recap-read": "check and save the recap reader's reply (stdin); exit 0 saved, 1 rejected",
         "recap-score": "print the recap score; exit 0 pass, 1 fail",
     }
     for name, help_text in commands.items():
         cmd = sub.add_parser(name, help=help_text)
         cmd.add_argument("book")
-        if name in ("answer", "judge", "recap-judge"):
+        if name in ("answer", "judge", "recap-judge", "recap-read"):
             cmd.add_argument("id", type=_question_id)
         cmd.add_argument("--data-dir", default=DEFAULT_DATA_DIR, help="parent of the per-book folders")
     args = parser.parse_args(argv)

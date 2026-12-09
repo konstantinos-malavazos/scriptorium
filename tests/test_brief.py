@@ -4,10 +4,13 @@ import re
 
 import pytest
 
+import core.evaluate
 from core.brief import (EARLIER_NOTE, RECAP_KEY_MAX, RECAP_RECENT_BUDGET, RECAP_TOTAL_BUDGET, RECAP_WHOLE_BUDGET,
-                        RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap, render_brief,
-                        render_recap, terms_in)
+                        RECAP_WORDS_MAX, RECENT_SECTIONS, Position, _chapter0_tag, build_brief, build_recap,
+                        listed_terms, recap_words, render_brief, render_recap, stray_names, term_lines,
+                        terms_in, unglossed_terms)
 from core.cut import READ_BUDGET, check_answer, position_line
+from core.evaluate import _recap_reader_message
 from core.merge import chapter0_tag
 from tests.index_fixture import _approved_unit
 
@@ -137,27 +140,80 @@ def recap_at(order, scene_k):
     return build_recap(CH0, RECAP_SECTIONS, Position(order, scene_k))
 
 
-def test_recap_key_characters_are_recent_povs_or_in_two_recent_sections():
+def test_recap_key_characters_are_recent_povs_own_scene_people_or_in_two_recent_sections():
     recap = recap_at(4, 1)
     assert [r["section"] for r in recap["recent"]] == ["ch 2", "ch 3", "ch 4"]
-    assert [c["name"] for c in recap["key"]] == ["Orrin Vale", "Ilse Marrow"]
-    assert recap["also"] == ["Corvin Ashby", "Nell Quarry"]
+    assert [c["name"] for c in recap["key"]] == ["Nell Quarry", "Ilse Marrow", "Orrin Vale"]
+    assert sorted(recap) == ["key", "recent", "summaries", "terms"]
 
 
-def test_recap_key_keeps_at_most_eight_ranked_by_recent_sections_then_name():
+@pytest.mark.parametrize("words", [0, 400, 401])
+def test_recap_words_counts_the_words_after_the_first_line_closing_line_included(words):
+    posted = "\n  Up to ch 1 · scene 2: three words here\n" + "word " * (words - 1) + ("end.\n" if words else "")
+    assert RECAP_WORDS_MAX == 400
+    assert recap_words(posted) == words
+    assert (recap_words(posted) > RECAP_WORDS_MAX) == (words > 400)
+
+
+def test_recap_words_splits_on_any_whitespace_and_a_one_line_text_has_none():
+    assert recap_words("Up to ch 1:\none\ttwo\n\n  three — four\n") == 5
+    assert recap_words("Up to ch 1: no body") == 0
+
+
+def test_the_scorer_uses_the_same_word_cap_as_the_brief():
+    assert core.evaluate.RECAP_WORDS_MAX is RECAP_WORDS_MAX
+    assert core.evaluate.recap_words is recap_words
+
+
+def test_recap_key_keeps_at_most_eight_povs_first_then_by_recent_scenes_then_name():
     assert RECAP_KEY_MAX == 8
     names = [f"Person {c}" for c in "ABCDEFGHIJ"]
     sections = [
-        (1, "ch 1", record("ch 1", scene(1, "One.", [char(n, "l", True) for n in names]))),
-        (2, "ch 2", record("ch 2", scene(1, "Two.", [char(n, "l") for n in names[2:]] + [char("Zed", "l", True)],
-                                         pov="Person B"))),
-        (3, "ch 3", record("ch 3", scene(1, "Three.", [char(n, "l") for n in names[4:]]))),
+        (1, "ch 1", record("ch 1", scene(1, "One.", [char(n, "l", True) for n in names]),
+                           scene(2, "One more.", [char(n, "l") for n in names[:2]]))),
+        (2, "ch 2", record("ch 2", scene(1, "Two.", [char(n, "l") for n in names[2:]]),
+                           scene(2, "Two more.", [char(n, "l") for n in names[:2]]))),
+        (3, "ch 3", record("ch 3", scene(1, "Three.", [char("Person J", "l"), char("Zed", "l", True)], pov="Zed"))),
     ]
     recap = build_recap(None, sections, Position(4, 0))
-    # E..J appear in 3 sections; C, D in 2; B in 2 (a pov counts as appearing); A once, Zed once.
-    assert [c["name"] for c in recap["key"]] == [f"Person {c}" for c in "EFGHIJ"] + ["Person B", "Person C"]
-    assert recap["also"] == ["Person A", "Person D", "Zed"]
+    # Zed is the only pov, in one scene, and sorts after every Person. J is named in the reader's
+    # own scene. A and B are in 3 scenes of 2 sections, C..I in 2 scenes.
+    assert [c["name"] for c in recap["key"]] == ["Zed"] + [f"Person {c}" for c in "JABCDEF"]
     assert len(recap["key"]) == RECAP_KEY_MAX
+
+def test_recap_key_always_holds_the_pov_of_the_readers_own_scene():
+    names = [f"Person {c}" for c in "ABCDEFGHI"]
+    sections = [
+        (1, "ch 1", record("ch 1", *[scene(k, f"P{k}.", [char(n, "l", True)], pov=n) for k, n in enumerate(names, 1)])),
+        (2, "ch 2", record("ch 2", *[scene(k, f"Q{k}.", [char(n, "l")], pov=n) for k, n in enumerate(names, 1)])),
+        (3, "ch 3", record("ch 3", scene(1, "Last.", [char("Zed", "l", True)], pov="Zed"))),
+    ]
+    key = build_recap(None, sections, Position(3, 1))["key"]
+    assert "Zed" in [c["name"] for c in key] and len(key) <= RECAP_KEY_MAX
+    assert key[0]["name"] == "Zed"
+
+
+def own_scene_book(last_pov):
+    names = [f"Person {c}" for c in "ABCDEFGHI"]
+    return [
+        (1, "§1", record("§1", *[scene(k, f"P{k}.", [char(n, "l", True)], pov=n) for k, n in enumerate(names, 1)])),
+        (2, "§2", record("§2", *[scene(k, f"Q{k}.", [char(n, "l")], pov=n) for k, n in enumerate(names, 1)])),
+        (3, "§3", record("§3", scene(1, "Last.", [char("Muriz", "a father", True),
+                                                   char("the soft-featured captive", "a prisoner", True)],
+                                     pov=last_pov))),
+    ]
+
+
+def test_recap_key_holds_the_named_people_of_the_readers_own_scene_when_it_has_no_pov():
+    key = [c["name"] for c in build_recap(None, own_scene_book(None), Position(3, 1))["key"]]
+    assert key[0] == "Muriz" and len(key) <= RECAP_KEY_MAX
+    assert "the soft-featured captive" not in key
+
+
+def test_recap_key_ranks_the_readers_own_scene_people_right_after_its_pov():
+    sections = own_scene_book("Person I")
+    key = [c["name"] for c in build_recap(None, sections, Position(3, 1))["key"]]
+    assert key[:2] == ["Person I", "Muriz"] and len(key) == RECAP_KEY_MAX
 
 
 def test_recap_key_line_is_the_latest_at_or_before_the_scene():
@@ -175,14 +231,14 @@ def test_recap_stops_at_the_readers_scene():
 def test_recap_with_fewer_than_three_sections_behind_holds_what_there_is():
     recap = recap_at(1, 1)
     assert [r["section"] for r in recap["recent"]] == ["ch 1"]
-    assert [c["name"] for c in recap["key"]] == ["Tamsin Rook"] and recap["also"] == []
+    assert [c["name"] for c in recap["key"]] == ["Tamsin Rook"]
 
 
 def test_recap_summaries_cover_every_story_section_without_chapter_0():
     recap = recap_at(4, 1)
     assert [s["section"] for s in recap["summaries"]] == ["ch 1", "ch 2", "ch 3", "ch 4"]
     assert recap["summaries"][0] == {"section": "ch 1", "scenes": [{"scene": 1, "summary": "Tamsin crosses. She waits."}]}
-    assert "Orrin Vale" not in recap["also"] and "The cast of the docks." not in json.dumps(recap)
+    assert "The cast of the docks." not in json.dumps(recap)
 
 
 def test_render_recap_opens_with_the_position_line_and_cites_every_scene_line():
@@ -191,7 +247,7 @@ def test_render_recap_opens_with_the_position_line_and_cites_every_scene_line():
     assert "- [ch 1 · 1] Tamsin crosses.\n" in out
     assert "- [ch 3 · 1] (pov: Ilse Marrow) Ilse sells rope.\n  - e" in out
     assert "- **Orrin Vale**: waits at the dock [ch 3 · 2]" in out
-    assert "Also around: Corvin Ashby, Nell Quarry" in out
+    assert "Also around" not in out and "Corvin Ashby" not in out.split("## Who is in play")[1]
     assert "so far" not in out
 
 
@@ -200,6 +256,11 @@ def split_blocks(out):
     recent, who = rest.split("## Who is in play\n\n")
     who = who.split("\n\n## Terms\n\n")[0]
     return whole.split("one line per scene\n\n")[1].rstrip("\n"), recent.rstrip("\n"), who
+
+
+def assert_no_header_twice(out):
+    headers = [line for line in out.splitlines() if line.startswith("#")]
+    assert len(headers) == len(set(headers)), headers
 
 
 def test_render_recap_whole_story_block_covers_only_the_sections_before_the_recent_ones():
@@ -250,7 +311,7 @@ def test_render_recap_cuts_event_bullets_oldest_section_first_and_keeps_the_whol
     assert "- **Hero**" in who
 
 
-def test_render_recap_drops_the_oldest_recent_scenes_when_summaries_alone_exceed_the_budget():
+def test_render_recap_drops_the_oldest_shortened_lines_when_even_those_exceed_the_budget():
     def sec(o):
         return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 120 + ".") for k in range(1, 6)]))
     recap = build_recap(None, [sec(o) for o in range(1, 6)], Position(6, 0))
@@ -258,24 +319,24 @@ def test_render_recap_drops_the_oldest_recent_scenes_when_summaries_alone_exceed
     whole, recent, _ = split_blocks(out)
     assert len(recent) <= RECAP_RECENT_BUDGET and len(whole) <= RECAP_WHOLE_BUDGET
     assert "S5k5 " in recent and "S3k1 " not in recent and "### ch 3" not in recent
-    assert whole.strip() and "### ch 2" in whole and "### ch 3" in whole
+    assert "### ch 2" in whole and "### ch 3" not in whole
+    assert_no_header_twice(out)
 
 
-def test_render_recap_hands_the_scenes_the_recent_block_drops_to_the_whole_story_block():
+def test_render_recap_shortens_the_oldest_recent_scenes_under_their_own_header():
     def sec(o):
-        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} " + "word " * 100 + ".") for k in range(1, 6)]))
+        return (o, f"ch {o}", record(f"ch {o}", *[scene(k, f"S{o}k{k} opens. " + "word " * 100 + ".", pov="Pat")
+                                                  for k in range(1, 6)]))
     recap = build_recap(None, [sec(o) for o in range(1, 7)], Position(7, 0))
-    whole, recent, _ = split_blocks(render_recap(recap, "Up to ch 7 · scene 0:"))
+    out = render_recap(recap, "Up to ch 7 · scene 0:")
+    whole, recent, _ = split_blocks(out)
     assert len(recent) <= RECAP_RECENT_BUDGET and len(whole) <= RECAP_WHOLE_BUDGET
-    dropped = [(o, k) for o in (4, 5, 6) for k in range(1, 6) if f"S{o}k{k} " not in recent]
-    assert dropped
-    for o in {o for o, _ in dropped}:
-        first = min(k for oo, k in dropped if oo == o)
-        assert f"### ch {o}" in whole and f"S{o}k{first} " in whole
-    assert all(f"S{o}k{k} " in whole or f"S{o}k{k} " in recent for o in (4, 5, 6) for k in range(1, 6)) \
-        or whole.endswith(EARLIER_NOTE)
-    assert whole.index("### ch 3") < whole.index(f"### ch {dropped[0][0]}")
-    assert "S7" not in whole + recent
+    assert "- [ch 4 · 1] S4k1 opens.\n" in recent and "S4k1 opens. word" not in recent
+    assert "- [ch 6 · 5] (pov: Pat) S6k5 opens. word" in recent
+    assert all(f"S{o}k{k} " in recent for o in (4, 5, 6) for k in range(1, 6))
+    assert all(f"S{o}k" not in whole for o in (4, 5, 6)) and "### ch 3" in whole
+    assert "S7" not in out
+    assert_no_header_twice(out)
 
 
 # --- terms ---
@@ -399,3 +460,242 @@ def test_recap_budget_and_chapter_0_tag_are_pinned_to_core_cut_and_core_merge():
     assert RECAP_TOTAL_BUDGET == READ_BUDGET
     for labels in ([], ["Cast"], ["Cast", "Glossary"]):
         assert _chapter0_tag(labels) == chapter0_tag(labels)
+
+
+# --- recap draft checks ---
+
+def person(name, *aka):
+    return {"name": name, "aka": list(aka), "line": "l", "seen": "ch 1 · scene 1"}
+
+
+FREEDA = person("Freeda Hemmeck")
+GALTER = person("Galter Stike")
+ORBITON = person("Lord Governor Orbiton")
+ASSAN = person("Assan Tariq", "the boy")
+PAUL = person("Paul Atreides", "Muad'Dib")
+LETO = person("Leto Atreides")
+PRIEST = person("the ecclesiarch")
+CAST = [ASSAN, FREEDA, GALTER, LETO, ORBITON, PAUL, PRIEST]
+MATERIAL = "The lord governor rules the spire. The ecclesiarch reads. Freeda Hemmeck watches."
+
+
+def strays(draft, key=(FREEDA, PAUL)):
+    return stray_names(draft, list(key), CAST, MATERIAL)
+
+
+def test_a_known_character_outside_who_is_in_play_is_a_stray():
+    assert strays("The story opens with Galter Stike in the cells.") == ["Galter Stike"]
+    assert strays("Stike is led out.") == ["Galter Stike"]
+
+
+def test_a_stray_name_word_the_material_uses_in_lowercase_does_not_count():
+    assert strays("The Lord Governor smiles at Freeda.") == []
+    assert strays("The Lord Governor smiles; Orbiton’s son waits.") == ["Lord Governor Orbiton"]
+
+
+def test_a_role_entry_and_lowercase_aka_words_are_never_strays():
+    assert strays("the ecclesiarch reads out his crimes while the boy waits.") == []
+
+
+def test_a_name_word_shared_with_someone_in_play_does_not_count():
+    assert strays("Paul Atreides, called Muad'Dib, rides.") == []
+    assert strays("Leto Atreides rides.") == ["Leto Atreides"]
+
+
+def test_stray_names_match_whole_words_case_sensitively_with_a_possessive():
+    assert strays("Tariqs tariq stiked GalterStike.") == []
+    assert strays("Tariq's knife.") == ["Assan Tariq"]
+
+
+def test_stray_names_come_in_order_of_first_use_once_each():
+    assert strays("Orbiton waits, then Galter Stike, then Orbiton again.") == ["Lord Governor Orbiton",
+                                                                               "Galter Stike"]
+
+
+def test_people_in_play_are_never_strays():
+    assert strays("Freeda Hemmeck and Paul Atreides meet.", key=CAST) == []
+
+
+def test_a_word_of_a_listed_term_is_left_to_the_term_check():
+    material = MATERIAL + "\n## Terms\n\n- **Muad'Dib**: the name the desert people gave Paul [ch 1 · 1]\n"
+    draft = "Leto, Muad'Dib's son, waits."
+    assert stray_names(draft, [LETO], CAST, material) == []
+    assert stray_names(draft + " Paul rides.", [LETO], CAST, material) == ["Paul Atreides"]
+    assert stray_names(draft, [LETO], CAST, MATERIAL) == ["Paul Atreides"]
+
+
+ADEPT = {"adept": "a trainee of the order"}
+SIETCH = {"sietch": "a Fremen cave settlement, such as Sietch Tabr."}
+SIETCH_TABR = {**SIETCH, "Sietch Tabr": "Stilgar's sietch, where the twins' bedchambers are located."}
+LOW = {"Low": "the Hive's most populous lower level, full of isolated individuals; distinct from the deeper Neg"}
+NEG = {"Neg": "the deep lower reaches of the Hive where Cherish and her shift live and toil"}
+LIGHTWELL = {"lightwell": "a deep shaft in the Hive's roof that draws light down from the actual sky Without"}
+ZONTAL = {"zontal": "a numbered district of the Hive, such as Zontal 10; habs on a higher zontal are better"}
+
+
+def test_the_first_use_of_a_listed_term_needs_a_gloss_right_after_it():
+    assert unglossed_terms("She meets a young adept surveying the hall.", ADEPT) == ["adept"]
+    for glossed in ("an adept — a trainee — waits.", "an adept – a trainee – waits.",
+                    "an adept, a trainee, waits.", "an adept (a trainee) waits."):
+        assert unglossed_terms(glossed, ADEPT) == [], glossed
+    assert unglossed_terms("No terms here.", ADEPT) == []
+
+
+def test_a_gloss_must_share_a_word_with_the_terms_line():
+    assert unglossed_terms("She reached the Neg, where ninety died.", NEG) == ["Neg"]
+    assert unglossed_terms("She reached the Neg, the lowest reaches of the Hive, at dawn.", NEG) == []
+    assert unglossed_terms("an adept (one who waits) waits.", ADEPT) == ["adept"]
+    assert unglossed_terms("an adept, a trainees' cell, waits.", ADEPT) == []
+
+
+def test_a_gloss_must_say_more_than_the_name_it_follows():
+    assert unglossed_terms("She reached the Neg, the Neg itself.", {"Neg": "the Neg, the deep lower reaches"}) == ["Neg"]
+
+
+def test_a_clause_comma_after_a_name_is_not_a_gloss_hive():
+    draft = "At a ruin in Tensouth Low, where ninety died, a chastener named him."
+    assert unglossed_terms(draft, LOW) == ["Low"]
+    glossed = "At a ruin in Tensouth Low, in the Hive's crowded lower level, a chastener named him."
+    assert unglossed_terms(glossed, LOW) == []
+
+
+def test_a_clause_comma_after_a_name_is_not_a_gloss_hive_lightwell():
+    draft = "She has a crew clean the Great Dallant Lightwell, then shows Gerrip a duct."
+    assert unglossed_terms(draft, LIGHTWELL) == ["lightwell"]
+
+
+SARDAUKAR = {"Sardaukar": "the military corps whose working uniform is grey and black; its ranks include "
+                          "Levenbrech, Bator, Burseg and Bashar",
+             "Levenbrech": "a Sardaukar rank, an aide to a Bashar."}
+HIVE_LOW = {"Hive": "a vast place or structure, as tall as the heavens and the whole of the world",
+            **LOW}
+
+
+def test_a_term_does_not_borrow_the_gloss_of_a_later_term_in_its_name_cod():
+    draft = "Tyekanik, a Sardaukar Levenbrech, an aide to the commander, waits."
+    assert unglossed_terms(draft, SARDAUKAR) == ["Sardaukar"]
+
+
+def test_a_term_does_not_borrow_the_gloss_of_a_later_term_in_its_name_hive():
+    draft = "He fled to Hive Low, the most populous level, at night."
+    assert unglossed_terms(draft, HIVE_LOW) == ["Hive"]
+
+
+def test_a_gloss_ends_at_its_first_comma():
+    assert unglossed_terms("He fled to Tensouth Low, a dark, crowded lower level.", LOW) == ["Low"]
+    assert unglossed_terms("He fled to Tensouth Low, where ninety died, near the lower level.", LOW) == ["Low"]
+    assert unglossed_terms("He fled to Tensouth Low, a crowded lower level, at night.", LOW) == []
+
+
+def test_a_gloss_after_the_whole_name_counts_cod():
+    draft = "The twins grew up in Sietch Tabr — a Fremen cave settlement — far from the city."
+    assert unglossed_terms(draft, SIETCH) == []
+
+
+def test_a_gloss_after_the_whole_name_counts_hive():
+    assert unglossed_terms("He woke in Zontal 10, a numbered district of the Hive, alone.", ZONTAL) == []
+    assert unglossed_terms("He woke in Zontal Two-One-Seven, a numbered district, alone.", ZONTAL) == []
+
+
+def test_a_gloss_before_the_name_does_not_count():
+    draft = "They reach the desert cave settlement of Sietch Tabr, and the twins sleep."
+    assert unglossed_terms(draft, SIETCH) == ["sietch"]
+
+
+def test_a_term_first_used_inside_another_terms_gloss_needs_its_own():
+    draft = "She is a seamer — a toilbond who works a seam — in the Neg."
+    meanings = {"seamer": "a toilbond who works a seam of rock in the Neg", "toilbond": "a worker bound by contract"}
+    assert unglossed_terms(draft, meanings) == ["toilbond"]
+
+
+def test_a_one_word_capitalised_term_at_a_sentence_start_is_not_a_use():
+    over = {"Over": "the far side of the wall"}
+    assert unglossed_terms("Over drinks he talks.", over) == []
+    assert unglossed_terms("They sit. Over drinks he talks.\nOver the wall.", over) == []
+    assert unglossed_terms("They sit. He climbs Over the wall.", over) == ["Over"]
+
+
+MUAD_DIB = {"Muad'Dib": "the Mahdi of all the Fremen, the dead religious leader who was Paul Atreides "
+                        "and whose children are Leto and Ghanima."}
+FREMEN = {"Fremen": "the people of Dune/Arrakis, whose traditions include water discipline and who followed "
+                    "Muad'Dib as the Mahdi."}
+
+
+def test_a_glossed_one_word_term_at_a_sentence_start_is_its_glossed_first_use_cod():
+    draft = ("The whole story before that. Muad'Dib, the dead religious leader who was Paul Atreides, "
+             "left twin children. Alia, walking the roof garden of Muad'Dib's Keep, is overwhelmed. "
+             "The Preacher has come to Arrakeen while crowds whisper that he may be Muad'Dib returned.")
+    assert unglossed_terms(draft, MUAD_DIB) == []
+    assert unglossed_terms("It ends. Muad'Dib, the dead religious leader, left. He may be Muad'Dib returned.",
+                           MUAD_DIB) == []
+
+
+def test_a_glossed_one_word_term_at_a_sentence_start_is_its_glossed_first_use_hive():
+    domne = {"Domne": "the overmost power and title of the Hive's ruler, the lord governor"}
+    assert unglossed_terms("They sit. Domne, the lord governor, listens. Later the Domne rises.", domne) == []
+
+
+def test_an_unglossed_one_word_term_at_a_sentence_start_is_still_not_a_use():
+    over = {"Over": "the local term for the Hive's upper levels"}
+    assert unglossed_terms("Over drinks they talked. Later the Over, the upper levels, wept.", over) == []
+
+
+def test_a_term_inside_a_verbatim_gloss_of_another_term_still_needs_its_own_cod():
+    draft = "Before that, Muad'Dib, the Mahdi of all the Fremen, is dead."
+    assert unglossed_terms(draft, {**MUAD_DIB, **FREMEN}) == ["Fremen"]
+
+
+def test_a_term_inside_a_longer_listed_name_at_a_sentence_start_is_not_a_use_cod():
+    bashar = {"Bashar": "a Sardaukar officer rank, above Burseg",
+              "Bashar Aide": "a rank in the old Imperial Sardaukar, aide to a Bashar"}
+    start = "It ends. Bashar Aide, a rank in the old Imperial Sardaukar, is his title. Later the Bashar waits."
+    middle = "It ends. His title is Bashar Aide, a rank in the old Imperial Sardaukar. Later the Bashar waits."
+    assert unglossed_terms(start, bashar) == ["Bashar"]
+    assert unglossed_terms(middle, bashar) == ["Bashar"]
+
+
+def test_a_term_inside_a_longer_listed_name_at_a_sentence_start_is_not_a_use_hive():
+    hive = {"Hive": "a vast place or structure, as tall as the heavens and the whole of the world",
+            "Hive Low": "the Hive's most populous lower level"}
+    draft = "They fled. Hive Low, a vast crowded level, took them in. Later the Hive shook."
+    assert unglossed_terms(draft, hive) == ["Hive"]
+
+
+def test_a_term_inside_a_longer_listed_terms_match_is_covered_by_it():
+    draft = "The twins grew up in Sietch Tabr, a desert cave home."
+    assert unglossed_terms(draft, SIETCH_TABR) == []
+    assert unglossed_terms("They live in Sietch Tabr, the cave settlement, now.", SIETCH_TABR) == []
+    assert unglossed_terms(draft + " The sietch is quiet.", SIETCH_TABR) == ["sietch"]
+
+
+def test_capitalised_terms_match_case_sensitively_lowercase_terms_any_case():
+    assert unglossed_terms("a hive of bees", {"Hive": "the world-city"}) == []
+    assert unglossed_terms("They talk of the Hive's new ruler.", {"Hive": "the world-city"}) == ["Hive"]
+    assert unglossed_terms("They reach the SIETCH at dusk.", SIETCH) == ["sietch"]
+
+
+def test_unglossed_terms_come_in_order_of_first_use():
+    meanings = {**ADEPT, "toilbond": "a worker bound by contract"}
+    assert unglossed_terms("a toilbond meets an adept.", meanings) == ["toilbond", "adept"]
+
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_listed_terms_are_the_terms_block_names_the_recap_reader_gets(label):
+    upto = Position(3, 1)
+    material = render_terms_at(label, upto)
+    assert listed_terms(material) == ["Domne", "Sietch", "Kwisatz Haderach"]
+    message = _recap_reader_message(term_approved(label), upto, material, "r")
+    lines = message.split("\nterms:\n")[1].split("\nrecap:\n")[0]
+    assert listed_terms(material) == re.findall(r"^- \*\*(.+?)\*\*: ", lines, re.MULTILINE)
+    assert listed_terms(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:")) == []
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_term_lines_map_each_listed_term_to_its_meaning_without_its_citation(label):
+    material = render_terms_at(label, Position(3, 1))
+    lines = term_lines(material)
+    assert lines == {"Domne": "a ruler of a hive", "Sietch": "a cave home, now abandoned",
+                     "Kwisatz Haderach": "a foretold man"}
+    assert list(lines) == listed_terms(material)
+    assert term_lines(render_recap(recap_at(4, 1), "Up to ch 4 · scene 1:")) == {}
