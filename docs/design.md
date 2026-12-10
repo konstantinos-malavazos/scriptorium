@@ -290,7 +290,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     or swapped: a plain word from anywhere else is a fact from nowhere.
   - **About one screen** (300–350 words, never over 400), in full sentences, never notes.
     A plan, wish or decision stays one ("resolves to have him trained" is never "was
-    trained"), and no sentence goes past what its cited line says.
+    trained"), and no sentence goes past what its cited lines say: `check --recap` asks a
+    second model about every sentence before the recap is posted.
   - **Code gathers the material** from the cut, using the brief-builder at the reader's
     position: `bot.discuss recap` prints it, line 1 the position line, every scene line
     with its citation, then a `## Terms` block with the book's own terms the material uses.
@@ -302,8 +303,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     cut; the whole text, Terms included, stays within 12,000 characters, the same budget
     as `read`. Over about 12,000 the bot redirects the output to a file, which breaks the
     fence.
-  - **Citations are hidden from the reader.** The bot writes a tagged draft (at most one
-    citation per sentence, at least one per paragraph) and passes it to
+  - **Citations are hidden from the reader.** The bot writes a tagged draft (a citation at
+    the end of every sentence but the closing line, one per line it draws on) and passes it to
     `bot.discuss check --recap`. That runs the same check as any answer, and also rejects
     a known character outside who is in play (by any word of their name or aka that is not
     shared with someone in play or used in lowercase by the material) and a `## Terms` word
@@ -317,6 +318,20 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     exactly that, and after two failed rewrites it posts the "couldn't write" line.
     Answers keep their citations.
     Follow-ups zoom in ("more on ch 9", "who's Kell again?").
+  - **Every sentence is checked against the lines it cites** (`core.support`). Code pairs
+    each sentence of the tagged draft with the material lines its citations name: a scene
+    line with its event lines, a "Who is in play" line, a `## Terms` line. A sentence with
+    no citation, or a citation the material prints no line for (anything past the position
+    or trimmed away), fails by code, and the error names nothing past the position. Only
+    when every other check passes, one throwaway `openclaw agent exec` session on the bot's
+    own model, at its default thinking, answers per pair whether the cited lines say what
+    the sentence says (`prompts/recap-support.md`). It also sees, as context only, the
+    in-play lines of the people a sentence names and the Terms lines of the terms it uses,
+    so a gloss is checked against its Terms line. An unsupported sentence fails the check
+    with what its lines do say, and the bot rewrites as for any other error; code never
+    cuts a sentence, so what is posted is still the checked draft untagged. A run that
+    fails, times out or answers off shape is retried once, then the check fails with "the
+    support check could not run"; an unchecked recap is never posted.
 
 ## Evaluator
 
@@ -343,7 +358,9 @@ a number, not a feeling.
   there is none, so it fails), and the reply the reader got. The leak checks use the
   draft: a recap whose draft fails `cut check` is not judged; the rest go to a
   `recap-judge` that sees the material, the summaries of every scene past the position and
-  the draft, and flags any fact past the position. Code checks that the reply is the draft
+  the draft, and flags any fact past the position. It is not the support check's model and
+  is not told about it: it still judges the whole draft against the whole material, so an
+  invented fact the support check let through is counted as a leak. Code checks that the reply is the draft
   with its citations removed. Then a `recap-reader` judge reads the reply as the reader
   would, with the material's Terms lines, and rates it: R1 full sentences, R2 no citation
   tags or other brackets, R3 every named person introduced by who they are, R4 at most
