@@ -12,6 +12,7 @@ from core.evaluate import TOP_OPTIONAL as EVAL_TOP_OPTIONAL
 from core.extract import INSTRUCTIONS
 from core.merge import chapter0_tag, tag
 from core.split import _unit_words, load_approved
+from core.support import SUPPORT_INSTRUCTIONS, support_message, unsupported
 from core.validate import CHARACTER_FIELDS, CHARACTER_OPTIONAL, SCENE_FIELDS, TERM_FIELDS, TOP_FIELDS, validate
 from tests.index_fixture import fixture_split, write_split
 
@@ -26,6 +27,7 @@ WRITER = PROMPTS / "agents" / "question-writer.md"
 JUDGE = PROMPTS / "agents" / "judge.md"
 RECAP_JUDGE = PROMPTS / "agents" / "recap-judge.md"
 RECAP_READER = PROMPTS / "agents" / "recap-reader.md"
+RECAP_SUPPORT = PROMPTS / "recap-support.md"
 EVAL_SKILL = PROMPTS / "skills" / "evaluate-book" / "SKILL.md"
 BOT_EVAL_SKILL = PROMPTS / "skills" / "evaluate-bot" / "SKILL.md"
 JUDGE_DENIED = {"Read", "Write", "Edit", "NotebookEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch",
@@ -415,6 +417,51 @@ def test_recap_reader_example_message_is_what_core_builds(tmp_path):
     approved = load_approved(tmp_path, "example")
     assert _recap_reader_message(approved, Position(1, 1), material, posted) == message
     assert _recap_reader_message(approved, Position(1, 1), "Up to ch 4 · scene 1:\n", posted).splitlines()[2] == "(none)"
+
+
+def test_recap_support_instructions_are_the_prompts_file():
+    assert SUPPORT_INSTRUCTIONS.resolve() == RECAP_SUPPORT.resolve()
+    assert RECAP_SUPPORT.is_file()
+    assert RECAP_SUPPORT.parent == PROMPTS
+
+
+def test_recap_support_asks_for_the_reply_keys_core_parses():
+    text = RECAP_SUPPORT.read_text(encoding="utf-8")
+    for key in ("unsupported", "n", "why"):
+        assert f"`{key}`" in text, key
+    assert "one JSON object" in text
+    assert "code fence" in text
+
+
+def test_recap_support_example_replies_pass_the_reply_check():
+    pairs = [{"n": n, "sentence": f"A sentence about the harbour. [ch {n} · 1]", "citations": [f"ch {n} · 1"],
+              "cited": [], "context": []} for n in (1, 3)]
+    replies = fenced(RECAP_SUPPORT, "text")
+    assert len(replies) == 2, "expected one example with a flagged sentence and one with none"
+    flagged, clean = (unsupported(reply.strip(), pairs) for reply in replies)
+    assert flagged is not None and len(flagged) == 1 and flagged[0].startswith("sentence 3 (")
+    assert clean == []
+
+
+def test_recap_support_instructions_leave_the_message_layout_to_core():
+    text = RECAP_SUPPORT.read_text(encoding="utf-8")
+    pairs = [{"n": 1, "sentence": "A sentence. [ch 1 · 1]", "citations": ["ch 1 · 1"], "cited": ["- A line. [ch 1 · 1]"],
+              "context": ["- A person. [ch 1 · 1]"]}]
+    message = support_message(pairs, text)
+    assert message.startswith(text.rstrip())
+    assert message.count("## Sentences to check") == 1
+    for label in ("sentence", "cited lines", "context lines"):
+        assert f"`{label}`" in text, label
+        assert f"\n{label}:" in message or f"\n{label} (" in message, label
+    assert "### Sentence <n>" in text
+
+
+def test_recap_support_accepts_paraphrase_and_flags_added_state():
+    text = " ".join(RECAP_SUPPORT.read_text(encoding="utf-8").lower().split())
+    for phrase in ("paraphrase", "merges several", "connecting words", "stays in the city", "wrong actor",
+                   "broader or narrower", "never support an event", "relation, role or title",
+                   "word of colour", "a different word than the lines use", "no cited line and no context line"):
+        assert phrase in text, phrase
 
 
 def test_evaluate_book_skill_names_itself_drives_the_evaluator_and_asks_through_ask_book():
