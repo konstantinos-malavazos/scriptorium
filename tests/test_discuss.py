@@ -345,7 +345,7 @@ def test_check_needs_a_position(data, capsys, monkeypatch):
     assert check(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
 
 
-def check_recap(data, capsys, monkeypatch, recap, support=lambda pairs: []):
+def check_recap(data, capsys, monkeypatch, recap, support=lambda pairs, reasons: []):
     """`check --recap` on `recap`, with `support` standing in for the support model's run (default: it
     finds every sentence supported)."""
     monkeypatch.setattr("sys.stdin", io.StringIO(recap))
@@ -482,10 +482,14 @@ class support_run:
     def __init__(self, *results):
         self.results, self.seen = results, []
 
-    def __call__(self, pairs):
+    def __call__(self, pairs, reasons):
         self.seen.append(pairs)
         result = self.results[len(self.seen) - 1]
-        return result(pairs) if callable(result) else result
+        if isinstance(result, Exception):
+            raise result
+        if result is None:
+            reasons.append("the support run failed: exit 1: stub")
+        return result(pairs, reasons) if callable(result) else result
 
 
 def test_check_recap_fails_a_sentence_with_no_citation_and_never_asks_the_model(data, capsys, monkeypatch):
@@ -534,7 +538,7 @@ def test_check_recap_asks_the_model_once_with_every_tagged_sentence_and_posts_th
 def test_check_recap_fails_a_sentence_the_model_finds_unsupported_and_quotes_it(data, capsys, monkeypatch):
     say(data, capsys, "set", "ch 2 · scene 1")
     reply = json.dumps({"unsupported": [{"n": 2, "why": "the line has her sleep there, not wait"}]})
-    run = support_run(lambda pairs: unsupported(reply, pairs))
+    run = support_run(lambda pairs, reasons: unsupported(reply, pairs))
     code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
     assert (code, out, len(run.seen)) == (1, "", 1)
     [line] = err.splitlines()
@@ -546,7 +550,7 @@ def test_check_recap_retries_a_failed_support_run_once_then_fails_closed(data, c
     say(data, capsys, "set", "ch 2 · scene 1")
     run = support_run(None, None)
     code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
-    assert (code, out, err.splitlines(), len(run.seen)) == (1, "", [discuss.SUPPORT_FAILED_LINE], 2)
+    assert (code, out, err.splitlines()[-1], len(run.seen)) == (1, "", discuss.SUPPORT_FAILED_LINE, 2)
 
 
 def test_check_recap_passes_when_the_retried_support_run_finds_it_supported(data, capsys, monkeypatch):
@@ -578,7 +582,7 @@ def test_the_support_run_is_one_agent_exec_on_the_bots_model_at_its_default_thin
                      list(cwd.iterdir()), cwd))
         return json.dumps({"payloads": [{"text": '{"unsupported": []}'}]})
     monkeypatch.setattr(openclaw, "call", call)
-    assert discuss._support_errors(SUPPORT_PAIRS) == []
+    assert discuss._support_errors(SUPPORT_PAIRS, []) == []
     [(args, message, in_cwd, cwd)] = sent
     assert args[:2] == ["agent", "exec"] and "--json" in args and "--thinking" not in args
     assert args[args.index("--model") + 1] == discuss.SUPPORT_MODEL == "deepseek/deepseek-v4-flash"
@@ -596,13 +600,54 @@ def test_a_support_run_that_fails_or_answers_off_shape_is_none_never_a_pass(monk
             raise outcome
         return json.dumps({"payloads": [{"text": outcome}]})
     monkeypatch.setattr(openclaw, "call", call)
-    assert discuss._support_errors(SUPPORT_PAIRS) is None
+    reasons = []
+    assert discuss._support_errors(SUPPORT_PAIRS, reasons) is None
+    assert len(reasons) == 1 and reasons[0].startswith("the support run")
+
+
+def test_a_support_run_past_its_deadline_raises_and_names_the_reason(monkeypatch):
+    def call(args):
+        raise openclaw.OpenClawError("exit 1: Command reached its deadline")
+    monkeypatch.setattr(openclaw, "call", call)
+    reasons = []
+    with pytest.raises(discuss.SupportTimeout):
+        discuss._support_errors(SUPPORT_PAIRS, reasons)
+    assert reasons == ["the support run failed: exit 1: Command reached its deadline"]
+
+
+def test_the_support_run_waits_450_seconds():
+    assert discuss.SUPPORT_TIMEOUT_S == 450
+
+
+def test_check_recap_does_not_retry_a_timed_out_support_run(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    reason = "the support run failed: exit 1: Command reached its deadline"
+
+    def timed_out(pairs, reasons):
+        reasons.append(reason)
+        raise discuss.SupportTimeout
+    seen = []
+    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP,
+                                 lambda pairs, reasons: seen.append(pairs) or timed_out(pairs, reasons))
+    assert (code, out, len(seen)) == (1, "", 1)
+    assert err.splitlines() == [reason, discuss.SUPPORT_FAILED_LINE]
+
+
+def test_check_recap_prints_why_a_failed_support_run_failed_before_the_failing_line(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, support_run(None, None))
+    assert err.splitlines() == ["the support run failed: exit 1: stub"] * 2 + [discuss.SUPPORT_FAILED_LINE]
+
+
+def test_check_recap_prints_no_reason_when_the_retry_passes(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    assert check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, support_run(None, []))[2] == ""
 
 
 def test_a_support_run_turns_an_unsupported_reply_into_a_check_error(monkeypatch):
     reply = '{"unsupported": [{"n": 1, "why": "the line says she crossed at dusk"}]}'
     monkeypatch.setattr(openclaw, "call", lambda args: json.dumps({"payloads": [{"text": reply}]}))
-    errors = discuss._support_errors(SUPPORT_PAIRS)
+    errors = discuss._support_errors(SUPPORT_PAIRS, [])
     assert errors is not None and len(errors) == 1
     assert errors[0].startswith("sentence 1 (") and "the line says she crossed at dusk" in errors[0]
 

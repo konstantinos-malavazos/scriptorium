@@ -242,7 +242,7 @@ def test_a_sentence_may_cite_the_story_tag_of_a_terms_line(label):
 @pytest.mark.parametrize("label", LABEL_STYLES)
 def test_context_holds_who_is_in_play_lines_of_the_people_named(label):
     pairs, _ = pairs_for(label, f"Corin reaches the city [{label(1)} · 1]. Mara hides the letter [{label(1)} · 2].")
-    assert pairs[0]["context"] == []  # Corin's own line is the scene line's tag: already cited
+    assert not any(line.startswith("- **Corin Vale**") for line in pairs[0]["context"])  # already cited
     assert pairs[1]["context"] == [f"- **Mara Quill**: burns the letter [{label(3)} · 1]"]
 
 
@@ -260,9 +260,30 @@ def test_context_never_repeats_a_cited_line(label):
 
 
 @pytest.mark.parametrize("label", LABEL_STYLES)
+def test_context_holds_the_terms_line_of_a_term_the_cited_scene_uses_and_the_sentence_puts_in_plain_words(label):
+    pairs, _ = pairs_for(label, f"Corin reaches the city where a ruler of a hive holds power [{label(1)} · 1].")
+    assert "- **Domne**: a ruler of a hive [Cast] [Glossary]" in pairs[0]["context"]
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_context_holds_the_who_line_of_a_person_the_cited_scene_names_and_the_sentence_does_not(label):
+    pairs, _ = pairs_for(label, f"The courier hands the letter to the clerk [{label(1)} · 1].")
+    assert f"- **Mara Quill**: burns the letter [{label(3)} · 1]" in pairs[0]["context"]
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_context_takes_nothing_from_a_cited_terms_line(label):
+    _, material = material_at(label)
+    material = material.replace("the head of the temple", "the head of the temple, set over the Domne")
+    recap, _ = material_at(label)
+    pairs, _ = pair_sentences(draft(label, f"The head of the temple rules [{label(1)} · 2]."), material, recap["key"])
+    assert "- **Domne**: a ruler of a hive [Cast] [Glossary]" not in pairs[0]["context"]
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
 def test_a_name_in_lowercase_does_not_pull_the_persons_line(label):
     pairs, _ = pairs_for(label, f"The corin of the market waits [{label(1)} · 2].")
-    assert pairs[0]["context"] == []
+    assert not any(line.startswith("- **Corin Vale**") for line in pairs[0]["context"])
 
 
 # --- support_message ---

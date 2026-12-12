@@ -459,9 +459,23 @@ def test_recap_support_instructions_leave_the_message_layout_to_core():
 def test_recap_support_accepts_paraphrase_and_flags_added_state():
     text = " ".join(RECAP_SUPPORT.read_text(encoding="utf-8").lower().split())
     for phrase in ("paraphrase", "merges several", "connecting words", "stays in the city", "wrong actor",
-                   "broader or narrower", "never support an event", "relation, role or title",
-                   "word of colour", "a different word than the lines use", "no cited line and no context line"):
+                   "gloss narrower than the line", "never support an event", "relation, role or title",
+                   "word of colour", "a different kind of thing than the lines name",
+                   "no cited line and no context line"):
         assert phrase in text, phrase
+
+
+def test_recap_support_judges_a_term_written_in_plain_words_by_its_terms_line():
+    text = " ".join(RECAP_SUPPORT.read_text(encoding="utf-8").lower().split())
+    for phrase in ("replaces it with plain words", "must come from that term's line",
+                   "among the cited lines or the context lines",
+                   "the term's own plain words are supported",
+                   "true general name for what the line names",
+                   "different role, rank or kind"):
+        assert phrase in text, phrase
+    # A general name for the thing passes; only a different role, rank or kind fails.
+    for phrase in ("broader or different word", "broader or narrower"):
+        assert phrase not in text, phrase
 
 
 def test_evaluate_book_skill_names_itself_drives_the_evaluator_and_asks_through_ask_book():

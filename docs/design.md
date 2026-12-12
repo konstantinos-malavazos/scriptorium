@@ -330,8 +330,9 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     so a gloss is checked against its Terms line. An unsupported sentence fails the check
     with what its lines do say, and the bot rewrites as for any other error; code never
     cuts a sentence, so what is posted is still the checked draft untagged. A run that
-    fails, times out or answers off shape is retried once, then the check fails with "the
-    support check could not run"; an unchecked recap is never posted.
+    fails or answers off shape is retried once; one that times out (450 s) is not. Then
+    the check fails with "the support check could not run", after a line saying why; an
+    unchecked recap is never posted.
 
 ## Evaluator
 

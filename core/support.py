@@ -109,11 +109,12 @@ def _printed_blocks(material: str) -> tuple[list[str], list[str]]:
             [line for line in terms.splitlines() if line.startswith("- **")])
 
 
-def _context(plain: str, key: list[dict], who: list[str], terms: list[str]) -> list[str]:
-    out = [line for person in key if _names(person, plain)
+def _context(texts: list[str], key: list[dict], who: list[str], terms: list[str]) -> list[str]:
+    joined = "\n".join(texts)
+    out = [line for person in key if _names(person, joined)
            for line in who if line.startswith(f"- **{person['name']}**")]
     by_term = {m[1]: line for line in terms if (m := _TERM_LINE.match(line))}
-    out += [by_term[t["term"]] for t in terms_in([plain], [{"term": t} for t in by_term])]
+    out += [by_term[t["term"]] for t in terms_in(texts, [{"term": t} for t in by_term])]
     return list(dict.fromkeys(out))
 
 
@@ -127,10 +128,13 @@ def pair_sentences(draft: str, material: str, key: list[dict]) -> tuple[list[dic
     A pair is {"n": the sentence's number (1-based, see `sentences`), "sentence": its text
     with citations, "citations": each distinct citation's text in order of use, "cited": the
     printed lines those citations carry (`cited_lines`), "context": the lines under "Who is
-    in play" for the `key` people the sentence names and the "Terms" lines for the terms it
-    uses, minus any already in "cited"}. A sentence with no citation, or one citation the
-    material prints no line for, gets an error and no pair. The errors say nothing about
-    what the material leaves out.
+    in play" for the `key` people and the "Terms" lines for the terms that the sentence or
+    its cited scene lines (the cited lines that are not `- **` lines) name, minus any already
+    in "cited"}. Context comes from the scene lines too, so a sentence that puts a term in
+    plain words still gets the line that says what the term means; a cited Terms or Who
+    line adds nothing further. A sentence with no citation, or one citation the material
+    prints no line for, gets an error and no pair. The errors say nothing about what the
+    material leaves out.
     """
     who, terms = _printed_blocks(material)
     pairs: list[dict] = []
@@ -147,7 +151,9 @@ def pair_sentences(draft: str, material: str, key: list[dict]) -> tuple[list[dic
         if missing:
             continue
         cited = list(dict.fromkeys(line for lines in found.values() for line in lines))
-        context = [line for line in _context(strip_citations(sentence), key, who, terms) if line not in cited]
+        scene = [strip_citations(line) for line in cited if not line.startswith("- **")]
+        context = [line for line in _context([strip_citations(sentence), *scene], key, who, terms)
+                   if line not in cited]
         pairs.append({"n": n, "sentence": sentence, "citations": used, "cited": cited, "context": context})
     return pairs, errors
 

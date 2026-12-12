@@ -47,7 +47,8 @@ USAGE_LINE = "Something went wrong on my side. Could you ask that again?"
 HEDGES = ("so far", "what you've read", "not yet", "isn't named", "not named")
 # The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
 SUPPORT_MODEL = "deepseek/deepseek-v4-flash"
-SUPPORT_TIMEOUT_S = 300
+SUPPORT_TIMEOUT_S = 450
+SUPPORT_DEADLINE_TEXT = "deadline"  # what `openclaw agent exec` says when --timeout runs out
 SUPPORT_FAILED_LINE = "the support check could not run: check the same recap again unchanged if this was check 1 or 2"
 
 
@@ -165,9 +166,14 @@ def _hedges(answer: str) -> list[str]:
             f"whole answer after the first line exactly {FALLBACK!r}" for hedge in HEDGES if hedge in flat]
 
 
-def _support_errors(pairs: list[dict]) -> list[str] | None:
+class SupportTimeout(Exception):
+    """The support run hit its deadline."""
+
+
+def _support_errors(pairs: list[dict], reasons: list[str]) -> list[str] | None:
     """The support model's errors for `pairs` ([] when it finds every sentence supported); None when its
-    run failed or its reply was unreadable, which the caller must never read as a pass."""
+    run failed or its reply was unreadable, which the caller must never read as a pass. Why it failed goes
+    onto `reasons`; raises SupportTimeout when the run hit its deadline, which is not worth a second run."""
     message = support_message(pairs, SUPPORT_INSTRUCTIONS.read_text(encoding="utf-8"))
     # `agent exec`, as in bot.index_bot: a throwaway session the exec tool's OPENCLAW_SHELL=exec allows. The
     # message sits outside the empty cwd, so the session's workspace holds nothing of the book.
@@ -179,9 +185,15 @@ def _support_errors(pairs: list[dict]) -> list[str] | None:
             reply = openclaw.reply_text(openclaw.call(
                 ["agent", "exec", "--message-file", str(prompt), "--model", SUPPORT_MODEL,
                  "--cwd", str(cwd), "--timeout", str(SUPPORT_TIMEOUT_S), "--json"]))
-        except openclaw.OpenClawError:
+        except openclaw.OpenClawError as e:
+            reasons.append(f"the support run failed: {str(e)[:200]}")
+            if SUPPORT_DEADLINE_TEXT in str(e).lower():
+                raise SupportTimeout from e
             return None
-    return unsupported(reply, pairs)
+    found = unsupported(reply, pairs)
+    if found is None:
+        reasons.append("the support run's reply was not readable")
+    return found
 
 
 def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
@@ -192,6 +204,7 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         return 3
     approved = load_approved(data_dir, book)
     errors = check_answer(answer, approved, pos) + _hedges(answer)
+    reasons: list[str] = []
     posted = strip_citations(answer).strip()
     if args.recap:
         if "[" in posted or "]" in posted:
@@ -209,13 +222,20 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
             errors.append(f"the recap is {words} words after its first line: cut it to {RECAP_WORDS_MAX} or fewer")
         pairs, unpaired = pair_sentences(answer, text, recap["key"])
         errors += unpaired
-        # The model runs only on a draft every mechanical check passed; a failed run is retried once, then the
-        # check fails closed rather than pass a recap nobody checked.
+        # The model runs only on a draft every mechanical check passed; a failed or unreadable run is retried
+        # once, a timed-out one is not, and the check fails closed rather than pass a recap nobody checked.
         if not errors and pairs:
-            found = _support_errors(pairs)
-            if found is None:
-                found = _support_errors(pairs)
+            try:
+                found = _support_errors(pairs, reasons)
+                if found is None:
+                    found = _support_errors(pairs, reasons)
+            except SupportTimeout:
+                found = None
             errors += [SUPPORT_FAILED_LINE] if found is None else found
+    # Reasons print only on a failing check: stderr is merged into the relayed output, which a pass must not touch.
+    if errors:
+        for reason in reasons:
+            print(reason, file=sys.stderr)
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
