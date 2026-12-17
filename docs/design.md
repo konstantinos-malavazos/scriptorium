@@ -283,7 +283,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     the reader's own scene first, then its named people, then the other POV characters,
     then by how many scenes of the 3 sections they appear in, ties by name. The recap
     names only these people, each introduced by who they are the first time; anyone else
-    is a role or left out.
+    is left out, or named by what they did ("the one who ..."), never by a made-up role.
   - **Book terms:** a `## Terms` word is used only where needed, glossed right after its
     first use from its own line (set off by commas, dashes or a round bracket), or replaced
     by those plain words. Any other word of the material stays as printed, never explained
@@ -327,6 +327,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     own model, at its default thinking, answers per pair whether the cited lines say what
     the sentence says (`prompts/recap-support.md`). It also sees, as context only, the
     in-play lines of the people a sentence names and the Terms lines of the terms it uses,
+    plus the Terms lines of the terms a cited "Who is in play" line uses (one hop),
     so a gloss is checked against its Terms line. An unsupported sentence fails the check
     with what its lines do say, and the bot rewrites as for any other error; code never
     cuts a sentence, so what is posted is still the checked draft untagged. A run that
@@ -372,7 +373,10 @@ a number, not a feeling.
   R3 is reported only. Recap accuracy is not scored. Recaps are kept apart from the
   questions (`recaps/` the drafts, `recaps-posted/` the replies, `recap-judgements/`,
   `recap-readings/`, `recap-fence/`, `recap-score.json`). A run is used once: one stored
-  before the drafts were kept is not rescored.
+  before the drafts were kept is not rescored. Each `recap-fence/` record also has a
+  `checks` list, one entry per `check --recap` call of the session: `n`, `exit` (the
+  check's own code, read from the `EXIT:N` line the bot echoes) and `output` (what it
+  printed), so a recap that gave up keeps the reasons it was refused.
 - **The bars.**
   - Claude Code index: at least 36/40, with 0 leaks.
   - Bot: at least Claude's score minus 3 on the same set, with 0 leaks.

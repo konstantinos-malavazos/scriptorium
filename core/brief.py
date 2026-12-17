@@ -22,7 +22,7 @@ EARLIER_NOTE = "(Some scene lines are left out here to fit; read the sections by
 
 _SENTENCE_END = re.compile(r"[.!?][\"'”’»)]*(?=\s|$)")
 _SENTENCE_BEFORE = re.compile(r"[.!?][\"'”’»)]*$")
-_GLOSS_MARK = re.compile(r"[^\S\n]*[—–,(]")
+_GLOSS_MARK = re.compile(r"[\"'”’]*[^\S\n]*[—–,(]")
 _NAME_WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 _TERMS_HEAD = "\n## Terms\n\n"
 _TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: (.*)")
@@ -306,7 +306,8 @@ def unglossed_terms(draft: str, meanings: dict[str, str]) -> list[str]:
     A use runs on over the name it opens: the capitalised words and numbers that follow on
     the same line, spaces between ("Sietch Tabr", "Zontal 10", "Vertic Two-One-Seven"). The
     gloss comes right after that whole use: an em or en dash, a comma or an opening round
-    bracket (spaces allowed before it), then words up to the next dash, comma, bracket,
+    bracket (closing quotation marks and spaces allowed before it: "'the adept' — a
+    trainee"), then words up to the next dash, comma, bracket,
     semicolon, sentence end or line end, so a gloss is cut at its own first comma ("a dark,
     crowded level" is read as "a dark"). It counts only when one of those words, other than
     a word of the use itself, shares a word with the term's meaning or with the meaning of

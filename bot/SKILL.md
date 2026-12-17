@@ -180,25 +180,24 @@ of a question you asked, ask it again.
    Read its output as printed; never redirect it to a file or rerun it in pieces.
 
 4. Write the recap from the `recap` output alone, 300 to 350 words, never over 400
-   (`check` counts them), never from what you know about the book. Write full sentences in short paragraphs, never
-   notes or fragments.
+   (`check` counts them). Write full sentences in short paragraphs, never notes or fragments.
    - line 1 is exactly the first line `recap` printed, e.g. `Up to ch 6 · scene 3:`;
-   - open with one or two sentences on where the reader is: the scene they reached and what
+   - open with one or two sentences that say which scene the reader reached and what
      happens in it;
-   - then two or three full sentences on the earlier story, from "The
-     whole story, one line per scene";
+   - then two or three full sentences on the earlier story, from "The whole story, one line
+     per scene";
    - then the latest sections, up to the reader's scene, from "The latest sections in full",
      told through what the people in "Who is in play" do, not scene by scene;
    - name only the people in "Who is in play": introduce each one by who they are the first
      time you name them, in a few words from their line, and say where they stand now.
-     Anyone else is a role ("a guard") or left out; never write a list of bare names;
+     Anyone else is left out or is "the one who …" in the words of their cited line, never a
+     made-up role; never write a list of bare names;
    - a plan, wish or decision stays one ("resolves to have him trained" never becomes "was
      trained"); never generalise past what a cited line says;
-   - citations are copied from the output in square brackets, like `[ch 9 · 2]`: at
-     the end of every sentence but the closing line, one per line it draws on. Write only
-     what its cited lines say. A person whose line ends
-     `(chapter 0)` has no citation to copy: cite them from a scene line or leave the fact
-     out, and never write `[chapter 0]`;
+   - citations are copied from the output in square brackets, like `[ch 9 · 2]`: at the end
+     of every sentence but the closing line, one per line it draws on. Write only what its
+     cited lines say. A person whose line ends `(chapter 0)` has no citation to copy: cite
+     them from a scene line or leave the fact out, and never write `[chapter 0]`;
    - a `## Terms` word: use it only where needed, glossed right after its first use in plain
      words from its line, set off by commas or dashes (—), never a hyphen, or replaced by
      those words. Keep every other word as printed, never explained or swapped;

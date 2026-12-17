@@ -400,6 +400,12 @@ def test_recap_reader_names_the_rubric_items_the_evaluator_reads():
     assert "R7" not in text and "R8" not in text
 
 
+def test_recap_reader_r9_takes_a_gloss_from_a_listed_term_inside_the_name():
+    text = RECAP_READER.read_text(encoding="utf-8")
+    r9 = " ".join(text.split("- `R9`:")[1].split("## Reply")[0].split())
+    assert "listed term inside the name" in r9
+
+
 def test_recap_reader_example_replies_pass_the_recap_reading_check():
     replies = fenced(RECAP_READER, "json")
     assert len(replies) == 2

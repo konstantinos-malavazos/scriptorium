@@ -393,8 +393,9 @@ def test_check_recap_fails_a_name_outside_who_is_in_play(data, capsys, monkeypat
     say(data, capsys, "set", "ch 1 · scene 2")  # Orrin Vale is known here but not in play
     code, out, err = check_recap(data, capsys, monkeypatch, STRAY_RECAP)
     assert (code, out) == (1, "")
-    assert err.splitlines() == ['"Orrin Vale" is not in "Who is in play": call them by a role the material gives them, '
-                                'like "a guard", or leave them out']
+    assert err.splitlines() == ['"Orrin Vale" is not in "Who is in play": leave them out, or say only what their '
+                                'cited line says they do ("the one who …"), never a role or title no line gives them']
+    assert "role the material gives" not in err
 
 
 def test_check_recap_fails_a_listed_term_left_without_its_gloss(data, capsys, monkeypatch):
@@ -729,12 +730,14 @@ def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printe
     text = SKILL.read_text(encoding="utf-8")
     recapping = " ".join(text.split("### Recapping")[1].split())
     assert "full sentences in short paragraphs, never notes or fragments" in recapping
-    assert "open with one or two sentences on where the reader is" in recapping
+    assert "open with one or two sentences that say which scene the reader reached and what happens in it" in recapping
     assert "introduce each one by who they are the first time you name them" in recapping
     assert "then two or three full sentences on the earlier story" in recapping
     assert "told through what the people in \"Who is in play\" do, not scene by scene" in recapping
     assert "name only the people in \"Who is in play\": introduce each one" in recapping
-    assert "Anyone else is a role (\"a guard\") or left out; never write a list of bare names" in recapping
+    assert ("Anyone else is left out or is \"the one who …\" in the words of their cited line, never a made-up role; "
+            "never write a list of bare names") in recapping
+    assert "a role (\"a guard\")" not in recapping
     assert "Name at most about eight people" not in recapping
     assert ("a plan, wish or decision stays one (\"resolves to have him trained\" never becomes \"was trained\"); "
             "never generalise past what a cited line says") in recapping

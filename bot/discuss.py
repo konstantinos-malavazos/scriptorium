@@ -211,8 +211,8 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
             errors.append("a square bracket is left once the citations go: use brackets only for citations")
         recap, text, characters = _material(data_dir, book, approved, pos)
         for name in stray_names(posted, recap["key"], characters, text):
-            errors.append(f'"{name}" is not in "Who is in play": call them by a role the material gives them, '
-                          'like "a guard", or leave them out')
+            errors.append(f'"{name}" is not in "Who is in play": leave them out, or say only what their cited '
+                          'line says they do ("the one who …"), never a role or title no line gives them')
         for term in unglossed_terms(posted, term_lines(text)):
             errors.append(f'"{term}" is a book term: put its plain meaning right after its first use (after the '
                           "whole name when it is part of one), in words from its Terms line, set off by dashes (—) "

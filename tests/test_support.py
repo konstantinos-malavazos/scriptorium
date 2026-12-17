@@ -281,6 +281,24 @@ def test_context_takes_nothing_from_a_cited_terms_line(label):
 
 
 @pytest.mark.parametrize("label", LABEL_STYLES)
+def test_context_holds_the_terms_line_of_a_term_a_cited_who_line_uses_and_the_sentence_puts_in_plain_words(label):
+    recap, material = material_at(label)
+    material = material.replace("- **Mara Quill**: burns the letter", "- **Mara Quill**: Domne's clerk, burns the letter")
+    pairs, _ = pair_sentences(draft(label, f"The clerk of a ruler of a hive burns the letter [{label(3)} · 1]."),
+                              material, recap["key"])
+    assert any(line.startswith("- **Mara Quill**: Domne's clerk") for line in pairs[0]["cited"])
+    assert "- **Domne**: a ruler of a hive [Cast] [Glossary]" in pairs[0]["context"]
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
+def test_context_takes_no_who_line_for_a_person_only_a_cited_who_line_names(label):
+    recap, material = material_at(label)
+    material = material.replace("- **Mara Quill**: burns the letter", "- **Mara Quill**: Corin's clerk, burns the letter")
+    pairs, _ = pair_sentences(draft(label, f"The clerk burns the letter [{label(3)} · 1]."), material, recap["key"])
+    assert not any(line.startswith("- **Corin Vale**") for line in pairs[0]["context"])
+
+
+@pytest.mark.parametrize("label", LABEL_STYLES)
 def test_a_name_in_lowercase_does_not_pull_the_persons_line(label):
     pairs, _ = pairs_for(label, f"The corin of the market waits [{label(1)} · 2].")
     assert not any(line.startswith("- **Corin Vale**") for line in pairs[0]["context"])

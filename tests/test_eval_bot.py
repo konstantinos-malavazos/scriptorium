@@ -8,7 +8,8 @@ import pytest
 
 from bot import eval_bot, openclaw
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, PAST_LINE, USAGE_LINE, WHERE_IN_LINE
-from bot.eval_bot import HOME_IN, FenceUnreadable, checked_draft, fence_calls, prepare, session_events, tool_calls
+from bot.eval_bot import (HOME_IN, FenceUnreadable, check_outputs, checked_draft, fence_calls, prepare, session_events,
+                          tool_calls)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
 from core.compare import fence_path, load_breaches
 from core.evaluate import _answer_path, _recap_path, _recap_posted_path, eval_dir, recap_fence_path
@@ -814,6 +815,57 @@ def test_recap_saves_the_draft_of_the_last_check_recap_call(bot, run_dir, capsys
     confirm_first(fake, monkeypatch)
     assert recap(run_dir, capsys)[0] == 0
     assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
+
+
+def ran(command: str, output: str, exit_code: int = 0) -> dict:
+    """A shell call Code Mode ran, with its result as the store keeps it (stderr merged into the text)."""
+    event = nested("exec", {"command": command, "yieldMs": 9000})
+    event["message"]["details"]["result"] = {"content": [{"type": "text", "text": output}],
+                                             "details": {"exitCode": exit_code, "aggregated": output}}
+    return event
+
+
+def test_check_outputs_are_each_check_recap_result_in_order_nested_or_top_level(db, run_dir):
+    failed = '"Orrin Vale" is not in "Who is in play": leave them out\nEXIT:1'
+    passed = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge.\nEXIT:0"
+    top = {"type": "toolCall", "id": "call_9", "name": "exec", "arguments": {"command": check_recap(run_dir, RECAP)}}
+    store(db, "s1", turn([], extra=[
+        ran(skill("bot.discuss", "recap", data=str(run_dir)), "Up to ch 1 · scene 2:\n…\nEXIT:0"),
+        ran(check_recap(run_dir, "first draft [ch 1 · 1]."), failed, 0),
+        assistant(top),
+        {"type": "message", "message": {"role": "toolResult", "toolCallId": "call_9", "toolName": "exec",
+                                        "content": [{"type": "text", "text": passed}], "details": {"exitCode": 0}}},
+    ]))
+    assert check_outputs(session_events("s1")) == [{"n": 1, "exit": 1, "output": failed},
+                                                   {"n": 2, "exit": 0, "output": passed}]
+
+
+def test_recap_keeps_what_each_check_recap_printed_in_its_fence_record(bot, run_dir, capsys, monkeypatch):
+    failed = '"Orrin Vale" is not in "Who is in play": leave them out\nEXIT:1'
+    checks = [ran(check_recap(run_dir, "first [ch 1 · 1]."), failed), ran(check_recap(run_dir, RECAP), POSTED + "\nEXIT:0")]
+    fake = bot(reply=POSTED, commands=[])
+    confirm_first(fake, monkeypatch)
+    confirming = openclaw.call
+
+    def call(args):
+        # The checks run in the turn after "yes", as the bot runs them.
+        if args[0] == "agent":
+            fake.extra = checks if fake.messages else []
+        return confirming(args)
+    monkeypatch.setattr(openclaw, "call", call)
+    code, out = recap(run_dir, capsys)
+    assert code == 0, out
+    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
+    assert list(record) == ["id", "session", "checks", "breach", "calls", "probes"]
+    assert record["checks"] == [{"n": 1, "exit": 1, "output": failed}, {"n": 2, "exit": 0, "output": POSTED + "\nEXIT:0"}]
+    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
+
+
+def test_a_recap_with_no_check_recap_call_keeps_no_checks(bot, run_dir, capsys, monkeypatch):
+    fake = bot(reply=POSTED, commands=[skill("bot.discuss", "recap", data=str(run_dir))])
+    confirm_first(fake, monkeypatch)
+    assert recap(run_dir, capsys)[0] == 0
+    assert json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))["checks"] == []
 
 
 def test_a_recap_with_no_check_recap_call_saves_an_empty_draft_and_the_reply(bot, run_dir, capsys, monkeypatch):
