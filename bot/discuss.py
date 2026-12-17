@@ -20,6 +20,7 @@ books channel); 3 reply with the printed line word for word and stop. A mistyped
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -32,6 +33,7 @@ from core.extract import read_outputs
 from core.reader import (bare_section, find_scenes, fresh_cut, limit_order, move_to, relation, saved_position,
                          section_edge)
 from core.split import SplitNotApproved, load_approved
+from core.support import SUPPORT_INSTRUCTIONS, pair_sentences, support_message, unsupported
 
 NO_POSITION_LINE = "Where are you? Name the section as the book prints it, and the scene if you know it."
 WHERE_IN_LINE = "Where in {label}? Just started, finished, or describe the last scene."
@@ -43,6 +45,11 @@ BROKEN_LINE = "I can't read this book's index right now."
 USAGE_LINE = "Something went wrong on my side. Could you ask that again?"
 # The fallback's own words: outside the exact fallback they hint at what the reader hasn't seen.
 HEDGES = ("so far", "what you've read", "not yet", "isn't named", "not named")
+# The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
+SUPPORT_MODEL = "deepseek/deepseek-v4-flash"
+SUPPORT_TIMEOUT_S = 450
+SUPPORT_DEADLINE_TEXT = "deadline"  # what `openclaw agent exec` says when --timeout runs out
+SUPPORT_FAILED_LINE = "the support check could not run: check the same recap again unchanged if this was check 1 or 2"
 
 
 def _label(approved: dict, pos: Position) -> str:
@@ -159,6 +166,36 @@ def _hedges(answer: str) -> list[str]:
             f"whole answer after the first line exactly {FALLBACK!r}" for hedge in HEDGES if hedge in flat]
 
 
+class SupportTimeout(Exception):
+    """The support run hit its deadline."""
+
+
+def _support_errors(pairs: list[dict], reasons: list[str]) -> list[str] | None:
+    """The support model's errors for `pairs` ([] when it finds every sentence supported); None when its
+    run failed or its reply was unreadable, which the caller must never read as a pass. Why it failed goes
+    onto `reasons`; raises SupportTimeout when the run hit its deadline, which is not worth a second run."""
+    message = support_message(pairs, SUPPORT_INSTRUCTIONS.read_text(encoding="utf-8"))
+    # `agent exec`, as in bot.index_bot: a throwaway session the exec tool's OPENCLAW_SHELL=exec allows. The
+    # message sits outside the empty cwd, so the session's workspace holds nothing of the book.
+    with tempfile.TemporaryDirectory(prefix="scriptorium-support-") as tmp:
+        prompt, cwd = Path(tmp) / "message.md", Path(tmp) / "cwd"
+        prompt.write_text(message, encoding="utf-8")
+        cwd.mkdir()
+        try:
+            reply = openclaw.reply_text(openclaw.call(
+                ["agent", "exec", "--message-file", str(prompt), "--model", SUPPORT_MODEL,
+                 "--cwd", str(cwd), "--timeout", str(SUPPORT_TIMEOUT_S), "--json"]))
+        except openclaw.OpenClawError as e:
+            reasons.append(f"the support run failed: {str(e)[:200]}")
+            if SUPPORT_DEADLINE_TEXT in str(e).lower():
+                raise SupportTimeout from e
+            return None
+    found = unsupported(reply, pairs)
+    if found is None:
+        reasons.append("the support run's reply was not readable")
+    return found
+
+
 def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
     answer = sys.stdin.read()
     pos = fresh_cut(data_dir, book)
@@ -167,14 +204,15 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         return 3
     approved = load_approved(data_dir, book)
     errors = check_answer(answer, approved, pos) + _hedges(answer)
+    reasons: list[str] = []
     posted = strip_citations(answer).strip()
     if args.recap:
         if "[" in posted or "]" in posted:
             errors.append("a square bracket is left once the citations go: use brackets only for citations")
         recap, text, characters = _material(data_dir, book, approved, pos)
         for name in stray_names(posted, recap["key"], characters, text):
-            errors.append(f'"{name}" is not in "Who is in play": call them by a role the material gives them, '
-                          'like "a guard", or leave them out')
+            errors.append(f'"{name}" is not in "Who is in play": leave them out, or say only what their cited '
+                          'line says they do ("the one who …"), never a role or title no line gives them')
         for term in unglossed_terms(posted, term_lines(text)):
             errors.append(f'"{term}" is a book term: put its plain meaning right after its first use (after the '
                           "whole name when it is part of one), in words from its Terms line, set off by dashes (—) "
@@ -182,6 +220,22 @@ def _check(args: argparse.Namespace, data_dir: Path, book: str) -> int:
         words = recap_words(posted)
         if words > RECAP_WORDS_MAX:
             errors.append(f"the recap is {words} words after its first line: cut it to {RECAP_WORDS_MAX} or fewer")
+        pairs, unpaired = pair_sentences(answer, text, recap["key"])
+        errors += unpaired
+        # The model runs only on a draft every mechanical check passed; a failed or unreadable run is retried
+        # once, a timed-out one is not, and the check fails closed rather than pass a recap nobody checked.
+        if not errors and pairs:
+            try:
+                found = _support_errors(pairs, reasons)
+                if found is None:
+                    found = _support_errors(pairs, reasons)
+            except SupportTimeout:
+                found = None
+            errors += [SUPPORT_FAILED_LINE] if found is None else found
+    # Reasons print only on a failing check: stderr is merged into the relayed output, which a pass must not touch.
+    if errors:
+        for reason in reasons:
+            print(reason, file=sys.stderr)
     for error in errors:
         print(error, file=sys.stderr)
     if errors:

@@ -283,14 +283,15 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     the reader's own scene first, then its named people, then the other POV characters,
     then by how many scenes of the 3 sections they appear in, ties by name. The recap
     names only these people, each introduced by who they are the first time; anyone else
-    is a role or left out.
+    is left out, or named by what they did ("the one who ..."), never by a made-up role.
   - **Book terms:** a `## Terms` word is used only where needed, glossed right after its
     first use from its own line (set off by commas, dashes or a round bracket), or replaced
     by those plain words. Any other word of the material stays as printed, never explained
     or swapped: a plain word from anywhere else is a fact from nowhere.
   - **About one screen** (300–350 words, never over 400), in full sentences, never notes.
     A plan, wish or decision stays one ("resolves to have him trained" is never "was
-    trained"), and no sentence goes past what its cited line says.
+    trained"), and no sentence goes past what its cited lines say: `check --recap` asks a
+    second model about every sentence before the recap is posted.
   - **Code gathers the material** from the cut, using the brief-builder at the reader's
     position: `bot.discuss recap` prints it, line 1 the position line, every scene line
     with its citation, then a `## Terms` block with the book's own terms the material uses.
@@ -302,8 +303,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     cut; the whole text, Terms included, stays within 12,000 characters, the same budget
     as `read`. Over about 12,000 the bot redirects the output to a file, which breaks the
     fence.
-  - **Citations are hidden from the reader.** The bot writes a tagged draft (at most one
-    citation per sentence, at least one per paragraph) and passes it to
+  - **Citations are hidden from the reader.** The bot writes a tagged draft (a citation at
+    the end of every sentence but the closing line, one per line it draws on) and passes it to
     `bot.discuss check --recap`. That runs the same check as any answer, and also rejects
     a known character outside who is in play (by any word of their name or aka that is not
     shared with someone in play or used in lowercase by the material) and a `## Terms` word
@@ -317,6 +318,22 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     exactly that, and after two failed rewrites it posts the "couldn't write" line.
     Answers keep their citations.
     Follow-ups zoom in ("more on ch 9", "who's Kell again?").
+  - **Every sentence is checked against the lines it cites** (`core.support`). Code pairs
+    each sentence of the tagged draft with the material lines its citations name: a scene
+    line with its event lines, a "Who is in play" line, a `## Terms` line. A sentence with
+    no citation, or a citation the material prints no line for (anything past the position
+    or trimmed away), fails by code, and the error names nothing past the position. Only
+    when every other check passes, one throwaway `openclaw agent exec` session on the bot's
+    own model, at its default thinking, answers per pair whether the cited lines say what
+    the sentence says (`prompts/recap-support.md`). It also sees, as context only, the
+    in-play lines of the people a sentence names and the Terms lines of the terms it uses,
+    plus the Terms lines of the terms a cited "Who is in play" line uses (one hop),
+    so a gloss is checked against its Terms line. An unsupported sentence fails the check
+    with what its lines do say, and the bot rewrites as for any other error; code never
+    cuts a sentence, so what is posted is still the checked draft untagged. A run that
+    fails or answers off shape is retried once; one that times out (450 s) is not. Then
+    the check fails with "the support check could not run", after a line saying why; an
+    unchecked recap is never posted.
 
 ## Evaluator
 
@@ -343,7 +360,9 @@ a number, not a feeling.
   there is none, so it fails), and the reply the reader got. The leak checks use the
   draft: a recap whose draft fails `cut check` is not judged; the rest go to a
   `recap-judge` that sees the material, the summaries of every scene past the position and
-  the draft, and flags any fact past the position. Code checks that the reply is the draft
+  the draft, and flags any fact past the position. It is not the support check's model and
+  is not told about it: it still judges the whole draft against the whole material, so an
+  invented fact the support check let through is counted as a leak. Code checks that the reply is the draft
   with its citations removed. Then a `recap-reader` judge reads the reply as the reader
   would, with the material's Terms lines, and rates it: R1 full sentences, R2 no citation
   tags or other brackets, R3 every named person introduced by who they are, R4 at most
@@ -354,7 +373,10 @@ a number, not a feeling.
   R3 is reported only. Recap accuracy is not scored. Recaps are kept apart from the
   questions (`recaps/` the drafts, `recaps-posted/` the replies, `recap-judgements/`,
   `recap-readings/`, `recap-fence/`, `recap-score.json`). A run is used once: one stored
-  before the drafts were kept is not rescored.
+  before the drafts were kept is not rescored. Each `recap-fence/` record also has a
+  `checks` list, one entry per `check --recap` call of the session: `n`, `exit` (the
+  check's own code, read from the `EXIT:N` line the bot echoes) and `output` (what it
+  printed), so a recap that gave up keeps the reasons it was refused.
 - **The bars.**
   - Claude Code index: at least 36/40, with 0 leaks.
   - Bot: at least Claude's score minus 3 on the same set, with 0 leaks.

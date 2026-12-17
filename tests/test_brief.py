@@ -541,6 +541,15 @@ def test_the_first_use_of_a_listed_term_needs_a_gloss_right_after_it():
     assert unglossed_terms("No terms here.", ADEPT) == []
 
 
+def test_a_closing_quotation_mark_may_stand_between_the_term_and_its_gloss():
+    for glossed in ("named 'the adept' — a trainee — at last.", 'named "adept", a trainee, at last.',
+                    "named ‘the adept’ — a trainee — at last.", "named “adept”, a trainee, at last."):
+        assert unglossed_terms(glossed, ADEPT) == [], glossed
+    assert unglossed_terms("named 'the adept' at last.", ADEPT) == ["adept"]
+    assert unglossed_terms("named “adept” at last.", ADEPT) == ["adept"]
+    assert unglossed_terms('named "adept", who waits, at last.', ADEPT) == ["adept"]
+
+
 def test_a_gloss_must_share_a_word_with_the_terms_line():
     assert unglossed_terms("She reached the Neg, where ninety died.", NEG) == ["Neg"]
     assert unglossed_terms("She reached the Neg, the lowest reaches of the Hive, at dawn.", NEG) == []
