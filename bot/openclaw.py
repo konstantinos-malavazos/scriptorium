@@ -115,3 +115,10 @@ def reply_text(stdout: str) -> str:
             return "\n\n".join(texts)
     head = stdout.strip().splitlines()[0][:200] if stdout.strip() else "empty output"
     raise OpenClawError(f"no reply text in the agent output: {head}")
+
+
+def used_tools(stdout: str) -> bool:
+    """True when `openclaw agent exec --json` reports a tool call (`toolSummary.calls`, left out when it has none)."""
+    out = _json(stdout)
+    summary = out.get("toolSummary") if isinstance(out, dict) else None
+    return isinstance(summary, dict) and bool(summary.get("calls"))

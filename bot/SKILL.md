@@ -104,7 +104,7 @@ What the reader says, and what you run:
 | "where am I?" | `where` | reply with the printed line |
 | a question that names a section | `place '<section>'` first | `ok`: go on to the question; exit 3: reply with the printed line |
 | any question about the book | `read '<key words>' [--section '<section>']`, then `check` | see "Answering" |
-| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap`, then `check --recap` | see "Recapping" |
+| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap` | see "Recapping" |
 
 Use the section as the reader wrote it; never guess one, never list the book's sections
 (explain how they are named only with `scheme`). The position changes only on `set`, when the
@@ -177,50 +177,11 @@ of a question you asked, ask it again.
    cd ~/.openclaw/tools/scriptorium && python3 -m bot.discuss recap --thread <this thread's id> --thread-name '<this thread's name>' --parent <the parent channel's id> --data-dir ~/.openclaw/scriptorium
    ```
 
-   Read its output as printed; never redirect it to a file or rerun it in pieces.
+   Exit 0 or 3: reply with the last line it printed, word for word, and nothing else.
 
-4. Write the recap from the `recap` output alone, 300 to 350 words, never over 400
-   (`check` counts them). Write full sentences in short paragraphs, never notes or fragments.
-   - line 1 is exactly the first line `recap` printed, e.g. `Up to ch 6 · scene 3:`;
-   - open with one or two sentences that say which scene the reader reached and what
-     happens in it;
-   - then two or three full sentences on the earlier story, from "The whole story, one line
-     per scene";
-   - then the latest sections, up to the reader's scene, from "The latest sections in full",
-     told through what the people in "Who is in play" do, not scene by scene;
-   - name only the people in "Who is in play": introduce each one by who they are the first
-     time you name them, in a few words from their line, and say where they stand now.
-     Anyone else is left out or is "the one who …" in the words of their cited line, never a
-     made-up role; never write a list of bare names;
-   - a plan, wish or decision stays one ("resolves to have him trained" never becomes "was
-     trained"); never generalise past what a cited line says;
-   - citations are copied from the output in square brackets, like `[ch 9 · 2]`: at the end
-     of every sentence but the closing line, one per line it draws on. Write only what its
-     cited lines say. A person whose line ends `(chapter 0)` has no citation to copy: cite
-     them from a scene line or leave the fact out, and never write `[chapter 0]`;
-   - a `## Terms` word: use it only where needed, glossed right after its first use in plain
-     words from its line, set off by commas or dashes (—), never a hyphen, or replaced by
-     those words. Keep every other word as printed, never explained or swapped;
-   - never list the book's sections, never hint at what comes after the reader's scene, and
-     use none of the words `check` rejects (step 4 of "Answering");
-   - end with the line "Ask me about anyone else."
-5. Check it with `check --recap`, the recap on stdin through the quoted heredoc of step 3
-   of "Answering". A recap gets 3 checks, no more; number each one: 1, 2, 3.
-
-   ```
-   cd ~/.openclaw/tools/scriptorium && python3 -m bot.discuss check --recap --thread <this thread's id> --thread-name '<this thread's name>' --parent <the parent channel's id> --data-dir ~/.openclaw/scriptorium <<'ANSWER'
-   <your recap>
-   ANSWER
-   ```
-
-   `check --recap` takes minutes: give that exec call `awaitResults: true`, so it returns
-   only when `check` has ended; never call `process`.
-
-   Exit 0: `check` prints the recap without its citations. Post exactly what it
-   printed, every line but the `EXIT:` line, and nothing else; never post the recap you
-   wrote with its citations. Exit 1 on check 1 or 2: rewrite it, fixing every error printed,
-   and run the next check. Exit 1 on check 3: stop; reply as in step 4 of "Answering".
-   Exit 3: reply with the last line it printed.
+`recap` then takes some minutes to write, check and post the recap into this thread by itself,
+or posts a line saying there is none. Never write a recap yourself: not from `read`, not from
+memory, not from earlier messages.
 
 Follow-ups are questions, answered as in "Answering":
 

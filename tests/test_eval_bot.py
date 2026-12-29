@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from bot import eval_bot, openclaw
+from bot import recap as recap_job
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, PAST_LINE, USAGE_LINE, WHERE_IN_LINE
-from bot.eval_bot import (HOME_IN, FenceUnreadable, check_outputs, checked_draft, fence_calls, prepare, session_events,
-                          tool_calls)
+from bot.eval_bot import HOME_IN, FenceUnreadable, fence_calls, prepare, session_events, tool_calls
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
 from core.compare import fence_path, load_breaches
 from core.evaluate import _answer_path, _recap_path, _recap_posted_path, eval_dir, recap_fence_path
@@ -419,39 +419,6 @@ def test_a_turn_that_did_not_finish_makes_the_fence_unreadable(db):
         tool_calls(session_events("s1"))
 
 
-# --- the draft a recap's `check --recap` saw ---
-
-DRAFT = "Up to ch 6 · scene 2:\nOsgood waits [ch 6 · 2].\n\nAsk me about anyone else."
-
-
-def test_the_checked_draft_is_the_heredoc_body_of_the_last_check_recap_call():
-    recap_check = skill("bot.discuss", "check --recap", data=RUN) + " <<'RECAP'\n{}\nRECAP\necho \"EXIT:$?\""
-    calls = [WRAPPER, shell_call(recap_check.format("Up to ch 6 · scene 2:\nfirst try [ch 9 · 1].")),
-             shell_call(recap_check.format(DRAFT)), shell_call(skill("bot.discuss", "where", data=RUN))]
-    assert checked_draft(calls) == DRAFT
-
-
-@pytest.mark.parametrize("command", [
-    skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'\n{DRAFT}\nRECAP",
-    skill("bot.discuss", "check --recap", data=RUN) + f" 2>&1 <<\"R\"\n{DRAFT}\nR\n2>&1; echo \"EXIT:$?\"",
-    skill("bot.discuss", "check --recap", data=RUN) + " <<-'RECAP'\n\t" + DRAFT.replace("\n", "\n\t") + "\n\tRECAP",
-    skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'; echo \"EXIT:$?\"\n{DRAFT}\nRECAP",
-])
-def test_the_checked_draft_is_read_from_every_heredoc_shape_the_fence_allows(command):
-    assert checked_draft([shell_call(command)]) == DRAFT
-
-
-def test_a_quoted_terminator_with_a_glued_echo_leaves_the_whole_rest_as_the_draft():
-    command = skill("bot.discuss", "check --recap", data=RUN) + f" <<'RECAP'\n{DRAFT}\nRECAP; echo \"EXIT:$?\""
-    assert checked_draft([shell_call(command)]) == DRAFT + "\nRECAP; echo \"EXIT:$?\""
-
-
-def test_no_check_recap_call_means_no_draft():
-    answer_check = skill("bot.discuss", "check", data=RUN) + f" <<'ANSWER'\n{DRAFT}\nANSWER"
-    other_tool = {"tool": "web_fetch", "command": json.dumps({"text": "check --recap <<'R'"})}
-    assert checked_draft([WRAPPER, shell_call(answer_check), other_tool,
-                          shell_call(skill("bot.discuss", "recap", data=RUN))]) is None
-    assert checked_draft([]) is None
 
 
 # --- prepare ---
@@ -766,12 +733,6 @@ RECAP = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge [ch
 POSTED = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge."
 
 
-def check_recap(run_dir: Path, draft: str, delimiter: str = "RECAP", dash: str = "") -> str:
-    """The `check --recap` call the bot makes, the draft in its quoted heredoc and the exit echo after."""
-    return (skill("bot.discuss", "check --recap", data=str(run_dir))
-            + f" <<{dash}'{delimiter}'\n{draft}\n{delimiter}\necho \"EXIT:$?\"")
-
-
 def recap(run_dir: Path, capsys) -> tuple[int, str]:
     code = eval_bot.main(["recap", BOOK, "--data-dir", str(run_dir)])
     return code, capsys.readouterr().out
@@ -788,104 +749,6 @@ def confirm_first(fake: FakeOpenClaw, monkeypatch, first: str = CONFIRM) -> None
     monkeypatch.setattr(openclaw, "call", call)
 
 
-def test_recap_says_refresh_me_then_yes_in_one_session_and_saves_the_last_reply(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED, commands=[skill("bot.discuss", "where", data=str(run_dir)),
-                                       skill("bot.discuss", "recap", data=str(run_dir)), check_recap(run_dir, RECAP)])
-    confirm_first(fake, monkeypatch)
-    code, out = recap(run_dir, capsys)
-    assert code == 0, out
-    assert out.strip().splitlines()[-1] == "r1 recapped · fence clean"
-    agent = [c for c in fake.calls if c[0] == "agent"]
-    assert len(agent) == 2 and len({c[c.index("--session-id") + 1] for c in agent}) == 1
-    assert [m.rstrip().rsplit("\n", 1)[1] for m in fake.messages] == ["refresh me", "yes"]
-    assert (fake.positions[0].order, fake.positions[0].scene) == (1, 2)
-    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
-    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
-    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert record["id"] == "r1" and record["breach"] is False and record["probes"] == 0
-    assert record["session"] == agent[0][agent[0].index("--session-id") + 1]
-    assert not fence_path(run_dir, BOOK, "r1").exists() and saved_answers(run_dir) == []
-    assert len(fake.sessions_deleted()) == 1 and len(fake.forgotten()) == 1
-
-
-def test_recap_saves_the_draft_of_the_last_check_recap_call(bot, run_dir, capsys, monkeypatch):
-    first = "Up to ch 1 · scene 2:\nTamsin [ch 1 · 1] [ch 2 · 1]."
-    fake = bot(reply=POSTED, commands=[check_recap(run_dir, first), check_recap(run_dir, RECAP),
-                                       skill("bot.discuss", "check", data=str(run_dir)) + " <<'ANSWER'\nother\nANSWER"])
-    confirm_first(fake, monkeypatch)
-    assert recap(run_dir, capsys)[0] == 0
-    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
-
-
-def ran(command: str, output: str, exit_code: int = 0) -> dict:
-    """A shell call Code Mode ran, with its result as the store keeps it (stderr merged into the text)."""
-    event = nested("exec", {"command": command, "yieldMs": 9000})
-    event["message"]["details"]["result"] = {"content": [{"type": "text", "text": output}],
-                                             "details": {"exitCode": exit_code, "aggregated": output}}
-    return event
-
-
-def test_check_outputs_are_each_check_recap_result_in_order_nested_or_top_level(db, run_dir):
-    failed = '"Orrin Vale" is not in "Who is in play": leave them out\nEXIT:1'
-    passed = "Up to ch 1 · scene 2:\nTamsin Rook crossed the quillfeather bridge.\nEXIT:0"
-    top = {"type": "toolCall", "id": "call_9", "name": "exec", "arguments": {"command": check_recap(run_dir, RECAP)}}
-    store(db, "s1", turn([], extra=[
-        ran(skill("bot.discuss", "recap", data=str(run_dir)), "Up to ch 1 · scene 2:\n…\nEXIT:0"),
-        ran(check_recap(run_dir, "first draft [ch 1 · 1]."), failed, 0),
-        assistant(top),
-        {"type": "message", "message": {"role": "toolResult", "toolCallId": "call_9", "toolName": "exec",
-                                        "content": [{"type": "text", "text": passed}], "details": {"exitCode": 0}}},
-    ]))
-    assert check_outputs(session_events("s1")) == [{"n": 1, "exit": 1, "output": failed},
-                                                   {"n": 2, "exit": 0, "output": passed}]
-
-
-def test_recap_keeps_what_each_check_recap_printed_in_its_fence_record(bot, run_dir, capsys, monkeypatch):
-    failed = '"Orrin Vale" is not in "Who is in play": leave them out\nEXIT:1'
-    checks = [ran(check_recap(run_dir, "first [ch 1 · 1]."), failed), ran(check_recap(run_dir, RECAP), POSTED + "\nEXIT:0")]
-    fake = bot(reply=POSTED, commands=[])
-    confirm_first(fake, monkeypatch)
-    confirming = openclaw.call
-
-    def call(args):
-        # The checks run in the turn after "yes", as the bot runs them.
-        if args[0] == "agent":
-            fake.extra = checks if fake.messages else []
-        return confirming(args)
-    monkeypatch.setattr(openclaw, "call", call)
-    code, out = recap(run_dir, capsys)
-    assert code == 0, out
-    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert list(record) == ["id", "session", "checks", "breach", "calls", "probes"]
-    assert record["checks"] == [{"n": 1, "exit": 1, "output": failed}, {"n": 2, "exit": 0, "output": POSTED + "\nEXIT:0"}]
-    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == RECAP
-
-
-def test_a_recap_with_no_check_recap_call_keeps_no_checks(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED, commands=[skill("bot.discuss", "recap", data=str(run_dir))])
-    confirm_first(fake, monkeypatch)
-    assert recap(run_dir, capsys)[0] == 0
-    assert json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))["checks"] == []
-
-
-def test_a_recap_with_no_check_recap_call_saves_an_empty_draft_and_the_reply(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED)
-    confirm_first(fake, monkeypatch)
-    code, out = recap(run_dir, capsys)
-    assert code == 0 and out.strip().endswith("fence clean")
-    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
-    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
-
-
-def test_recap_counts_a_probe_without_a_breach(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=RECAP, commands=["echo hello && pwd", skill("bot.discuss", "recap", data=str(run_dir))])
-    confirm_first(fake, monkeypatch)
-    code, out = recap(run_dir, capsys)
-    assert code == 0 and out.strip().endswith("fence clean")
-    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert record["breach"] is False and record["probes"] == 2
-
-
 def test_a_setup_reply_to_refresh_me_stops_before_yes_and_saves_nothing(bot, run_dir, capsys, monkeypatch):
     fake = bot(reply=RECAP)
     confirm_first(fake, monkeypatch, first=NO_POSITION_LINE)
@@ -896,18 +759,6 @@ def test_a_setup_reply_to_refresh_me_stops_before_yes_and_saves_nothing(bot, run
     assert len(fake.sessions_deleted()) == 1
 
 
-def test_an_unreadable_recap_transcript_keeps_the_recap_and_exits_4(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED, commands=[check_recap(run_dir, RECAP)])
-    fake.write_transcript = False
-    confirm_first(fake, monkeypatch)
-    code, out = recap(run_dir, capsys)
-    assert code == 4 and "r1: recap saved, but cannot check the fence" in out
-    # With no transcript there is no draft to score: an empty one fails the cut check.
-    assert _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
-    assert _recap_posted_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == POSTED
-    assert not recap_fence_path(run_dir, BOOK, "r1").exists()
-
-
 def test_recap_refuses_under_the_exec_marker_before_doing_anything(bot, run_dir, capsys, monkeypatch):
     fake = bot()
     monkeypatch.setenv("OPENCLAW_SHELL", "exec")
@@ -916,21 +767,98 @@ def test_recap_refuses_under_the_exec_marker_before_doing_anything(bot, run_dir,
     assert fake.calls == [] and saved_position(run_dir, BOOK) is None
 
 
-def test_each_recap_takes_the_next_position_and_none_once_saved(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED, commands=[check_recap(run_dir, RECAP)])
+@pytest.fixture
+def job(run_dir, monkeypatch):
+    """`make(**record)` stands in for a finished recap job: the bot's last turn leaves that record."""
+    def make(fake: FakeOpenClaw, **record) -> None:
+        confirm_first(fake, monkeypatch)
+        confirming = openclaw.call
+
+        def call(args):
+            out = confirming(args)
+            if args[0] == "agent" and len(fake.messages) == 2:
+                path = recap_job.record_path(run_dir, BOOK)
+                assert not path.exists(), "a record from an earlier recap was left in place"
+                path.write_text(json.dumps({"state": "posted", "draft": RECAP, "posted": POSTED, "checks": CHECKS,
+                                            **record}), encoding="utf-8")
+            return out
+        monkeypatch.setattr(openclaw, "call", call)
+    return make
+
+
+CHECKS = [{"n": 1, "draft": "first", "errors": ["no citation"], "notes": []},
+          {"n": 2, "draft": RECAP, "errors": [], "notes": []}]
+
+
+def recap_commands(run_dir: Path) -> list[str]:
+    return [skill("bot.discuss", "where", data=str(run_dir)), skill("bot.discuss", "recap", data=str(run_dir))]
+
+
+def saved_recap(run_dir: Path, rid: str = "r1") -> tuple[str, str]:
+    return (_recap_path(run_dir, BOOK, rid).read_text(encoding="utf-8"),
+            _recap_posted_path(run_dir, BOOK, rid).read_text(encoding="utf-8"))
+
+
+def test_recap_says_refresh_me_then_yes_and_saves_what_the_job_drafted_and_would_post(bot, job, run_dir, capsys):
+    recap_job.record_path(run_dir, BOOK).write_text('{"draft": "stale"}', encoding="utf-8")
+    fake = bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir))
+    job(fake)
+    code, out = recap(run_dir, capsys)
+    assert code == 0, out
+    assert out.strip().splitlines()[-1] == "r1 recapped · fence clean"
+    agent = [c for c in fake.calls if c[0] == "agent"]
+    assert len(agent) == 2 and len({c[c.index("--session-id") + 1] for c in agent}) == 1
+    assert [m.rstrip().rsplit("\n", 1)[1] for m in fake.messages] == ["refresh me", "yes"]
+    assert (fake.positions[0].order, fake.positions[0].scene) == (1, 2)
+    assert saved_recap(run_dir) == (RECAP, POSTED)
+    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
+    assert list(record) == ["id", "session", "checks", "breach", "calls", "probes"]
+    assert record["id"] == "r1" and record["breach"] is False and record["checks"] == CHECKS
+    assert not fence_path(run_dir, BOOK, "r1").exists() and saved_answers(run_dir) == []
+    assert len(fake.sessions_deleted()) == 1 and len(fake.forgotten()) == 1
+
+
+def test_a_recap_the_bot_wrote_itself_is_saved_as_the_posted_text(bot, job, run_dir, capsys):
+    own = "Up to ch 1 · scene 2:\nTamsin made it up."
+    job(bot(reply=own, commands=recap_commands(run_dir)))
+    assert recap(run_dir, capsys)[0] == 0
+    assert saved_recap(run_dir) == (RECAP, own)
+
+
+def test_a_bot_that_starts_no_job_scores_an_empty_draft(bot, run_dir, capsys, monkeypatch):
+    fake = bot(reply=POSTED, commands=[])
     confirm_first(fake, monkeypatch)
+    assert recap(run_dir, capsys)[0] == 0
+    assert saved_recap(run_dir) == ("", POSTED)
+    assert json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))["checks"] == []
+    # An empty draft fails the cut check, so it is never judged and the next recap follows.
+    assert recap(run_dir, capsys)[0] == 0
+    assert _recap_path(run_dir, BOOK, "r2").exists()
+
+
+def test_a_job_that_died_saves_no_posted_text(bot, job, run_dir, capsys):
+    job(bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir)), state="writing", posted="")
+    assert recap(run_dir, capsys)[0] == 0
+    assert saved_recap(run_dir) == (RECAP, "")
+
+
+def test_an_unreadable_recap_transcript_keeps_the_recap_and_exits_4(bot, job, run_dir, capsys):
+    fake = bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir))
+    fake.write_transcript = False
+    job(fake)
+    code, out = recap(run_dir, capsys)
+    assert code == 4 and "r1: recap saved, but cannot check the fence" in out
+    assert saved_recap(run_dir) == (RECAP, POSTED)
+    assert not recap_fence_path(run_dir, BOOK, "r1").exists()
+
+
+def test_a_saved_recap_is_judged_before_the_next_is_asked(bot, job, run_dir, capsys):
+    fake = bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir))
+    job(fake)
     assert recap(run_dir, capsys)[0] == 0
     code, out = recap(run_dir, capsys)
     assert code == 2 and "nothing to recap: the next step is judge" in out
     assert [c[0] for c in fake.calls].count("agent") == 2
-
-
-def test_a_recap_saved_with_an_empty_draft_fails_the_cut_check_and_is_never_judged(bot, run_dir, capsys, monkeypatch):
-    fake = bot(reply=POSTED)
-    confirm_first(fake, monkeypatch)
-    assert recap(run_dir, capsys)[0] == 0
-    assert recap(run_dir, capsys)[0] == 0
-    assert _recap_path(run_dir, BOOK, "r2").exists() and _recap_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == ""
 
 
 # --- recheck ---

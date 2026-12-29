@@ -106,9 +106,11 @@ not exist yet.
 
 The bot recaps the story up to 3 positions the evaluator picks. Each recap is two turns
 with the bot: the reader asks to be refreshed, and confirms the saved position when the
-bot asks. `bot.eval_bot recap` plays both turns and saves two texts: the tagged draft the
-bot passed to `check` (in `recaps/`), which the cut check and the recap-judge see, and the
-reply the reader got (in `recaps-posted/`), which the recap-reader rates.
+bot asks. `bot.eval_bot recap` plays both turns, waits for the recap job the bot starts,
+which posts nothing to Discord, and saves two texts: the job's last tagged draft (in
+`recaps/`), which the cut check and the recap-judge see, and the text the reader would get
+(in `recaps-posted/`), which the recap-reader rates. One recap can take many minutes: give
+the command below the longest timeout you can, or run it in the background and wait.
 
 1. Run:
    ```

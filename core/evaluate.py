@@ -16,8 +16,8 @@ State lives under <data-dir>/<book>/eval/: book.txt, questions.json, answers/<id
 judgements/<id>.json, score.json. A step whose file exists is done, so `next` resumes.
 
 The recap pass is kept apart from the questions: ids r1..r3 at recap_positions, with
-recaps/<id>.md (the tagged draft the bot passed to `check`) and recaps-posted/<id>.md (the
-reply the reader got), both saved by the bot driver through save_recap, recap-fence/<id>.json,
+recaps/<id>.md (the last tagged draft the recap job checked) and recaps-posted/<id>.md (the
+text the reader would get), both saved by the bot driver through save_recap, recap-fence/<id>.json,
 recap-judgements/<id>.json, recap-readings/<id>.json and recap-score.json. `recap-next` prints
 {"step": "ask", "id", "position"}, {"step": "judge", "id", "message"}, {"step": "read", "id",
 "message"} or {"step": "done"}; `recap-judge` and `recap-read` print {"saved": <id>};
@@ -497,7 +497,7 @@ def _recaps(approved: dict) -> list[tuple[str, str]]:
 
 
 def _recap_material(data_dir: str | os.PathLike[str], book: str, approved: dict, at: Position) -> str:
-    """The recap material the bot is given at `at`, as bot.discuss recap prints it."""
+    """The recap material the bot is given at `at`, as bot.recap builds it."""
     chapter0, sections = read_outputs(data_dir, book, approved, at)
     recap_material = build_recap(chapter0, sections, at, chapter0_labels=[u["label"] for u in approved["chapter0"]])
     return render_recap(recap_material, position_line(_labels(approved)[at.order], at.scene))
@@ -558,9 +558,9 @@ def _require_recap_current(data_dir: str | os.PathLike[str], book: str, step: st
 
 
 def save_recap(data_dir: str | os.PathLike[str], book: str, rid: str, recap: str, posted: str) -> None:
-    """Save the current recap ask step, both verbatim: `recap`, the tagged draft the bot passed
-    to `check` (what the cut check and the leak judge see), and `posted`, the reply the reader
-    got. Raises ValueError when `rid` is not the current recap ask step."""
+    """Save the current recap ask step, both verbatim: `recap`, the last tagged draft the recap job
+    checked (what the cut check and the leak judge see), and `posted`, the text the reader would
+    get. Raises ValueError when `rid` is not the current recap ask step."""
     _require_recap_current(data_dir, book, "ask", rid)
     # The draft marks the step done, so it is written last.
     _write_text(_recap_posted_path(data_dir, book, rid), posted)

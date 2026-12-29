@@ -8,15 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from bot import discuss, openclaw
+from bot import discuss, openclaw, recap
 from bot.discuss import (ASK_LIMIT_LINE, BROKEN_LINE, MATCHES_LINE, NO_MATCH_LINE, NO_POSITION_LINE, PAST_LINE,
                          USAGE_LINE, WHERE_IN_LINE)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
-from core.brief import RECAP_WORDS_MAX, recap_words
+from core.brief import Position
 from core.cut import FALLBACK
 from core.extract import run
 from core.reader import LIMIT_HINT, READER_FILE
-from core.support import RECAP_CLOSING, SUPPORT_INSTRUCTIONS, unsupported
 from tests.epub_fixture import write_epub
 from tests.index_fixture import StubWorker, fixture_split, write_split
 
@@ -271,27 +270,20 @@ def test_recap_outside_a_book_thread_exits_2(data, capsys):
     assert say(data, capsys, "recap", thread=("--thread", "999")) == (2, NOT_A_BOOK_THREAD_LINE, "")
 
 
-def test_recap_opens_with_the_position_line_and_holds_nothing_past_it(data, capsys):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    code, out, _ = say(data, capsys, "recap")
-    assert code == 0 and out.splitlines()[0] == "Up to ch 2 · scene 1:"
-    assert "[ch 1 · 1]" in out and "[ch 2 · 1]" in out
-    assert "ch 3" not in out and "Ilse" not in out and "thornwick" not in out
-    assert "so far" not in out.lower()
-
-
-def test_recap_stops_at_the_readers_scene(data, capsys):
-    say(data, capsys, "set", "ch 3 · scene 2")
-    code, out, _ = say(data, capsys, "recap")
-    assert code == 0 and out.splitlines()[0] == "Up to ch 3 · scene 2:"
-    assert "[ch 3 · 2]" in out and "[ch 3 · 3]" not in out
-
-
-def test_recap_rebuilds_a_cut_that_drifted_from_the_saved_position(data, capsys):
+def test_recap_starts_the_job_at_the_saved_position_and_prints_only_its_line(data, capsys, monkeypatch):
     say(data, capsys, "set", "ch 2 · scene 1")
     (data / BOOK / "cut" / "position.json").unlink()
-    assert say(data, capsys, "recap")[0] == 0
+    started = []
+    monkeypatch.setattr(recap, "start", lambda *args: started.append(args) or recap.STARTED_LINE)
+    assert say(data, capsys, "recap") == (0, recap.STARTED_LINE, "")
+    assert started == [(data, BOOK, Position(2, 1))]
     assert (data / BOOK / "cut" / "position.json").exists()
+
+
+def test_check_takes_no_recap(data, capsys, monkeypatch):
+    say(data, capsys, "set", "ch 2 · scene 1")
+    monkeypatch.setattr("sys.stdin", io.StringIO("Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1]."))
+    assert say(data, capsys, "check", "--recap")[:2] == (3, USAGE_LINE)
 
 
 # --- check ---
@@ -343,314 +335,6 @@ def test_check_rebuilds_a_cut_that_drifted_from_the_saved_position(data, capsys,
 
 def test_check_needs_a_position(data, capsys, monkeypatch):
     assert check(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
-
-
-def check_recap(data, capsys, monkeypatch, recap, support=lambda pairs, reasons: []):
-    """`check --recap` on `recap`, with `support` standing in for the support model's run (default: it
-    finds every sentence supported)."""
-    monkeypatch.setattr("sys.stdin", io.StringIO(recap))
-    monkeypatch.setattr(discuss, "_support_errors", support)
-    return say(data, capsys, "check", "--recap")
-
-
-def test_check_recap_prints_the_checked_recap_with_its_citations_removed(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    recap = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far bank "
-             "[ch 2 · 1], watching the river.\n\nAsk me about anyone else.\n")
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, err) == (0, "")
-    assert out == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge. She waits on the far bank, "
-                   "watching the river.\n\nAsk me about anyone else.")
-
-
-@pytest.mark.parametrize("recap", ["Up to ch 2 · scene 1:\nIlse sells rope [ch 3 · 1].",
-                                   "Up to ch 3 · scene 1:\nTamsin crossed [ch 1 · 1].",
-                                   "Up to ch 2 · scene 1:\nTamsin crossed a bridge.",
-                                   "Up to ch 2 · scene 1:\nAn old ferryman [ch 1 · 1]. He isn't named here.\n"])
-def test_check_recap_fails_what_check_fails_and_prints_nothing(data, capsys, monkeypatch, recap):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    assert check(data, capsys, monkeypatch, recap)[0] == 1
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, out) == (1, "") and err.strip()
-
-
-@pytest.mark.parametrize("stray", ["the [bridge", "the bridge]"])
-def test_check_recap_fails_a_bracket_left_after_the_citations_go(data, capsys, monkeypatch, stray):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    recap = f"Up to ch 2 · scene 1:\nTamsin Rook crossed {stray} [ch 1 · 1].\n"
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, out) == (1, "") and "bracket" in err
-
-
-STRAY_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
-BARE_TERM_RECAP = "Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather over the bridge [ch 1 · 1].\n"
-UNGLOSSED_QUILLFEATHER = ('"quillfeather" is a book term: put its plain meaning right after its first use (after the '
-                          'whole name when it is part of one), in words from its Terms line, set off by dashes (—) '
-                          'or commas, or use those plain words instead of it')
-
-
-def test_check_recap_fails_a_name_outside_who_is_in_play(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 1 · scene 2")  # Orrin Vale is known here but not in play
-    code, out, err = check_recap(data, capsys, monkeypatch, STRAY_RECAP)
-    assert (code, out) == (1, "")
-    assert err.splitlines() == ['"Orrin Vale" is not in "Who is in play": leave them out, or say only what their '
-                                'cited line says they do ("the one who …"), never a role or title no line gives them']
-    assert "role the material gives" not in err
-
-
-def test_check_recap_fails_a_listed_term_left_without_its_gloss(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    code, out, err = check_recap(data, capsys, monkeypatch, BARE_TERM_RECAP)
-    assert (code, out) == (1, "")
-    assert err.splitlines() == [UNGLOSSED_QUILLFEATHER]
-
-
-def test_check_recap_fails_a_clause_comma_after_a_term_as_its_gloss(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    recap = ("Up to ch 1 · scene 2:\nTamsin Rook carries the Great Quillfeather, where ninety died, over the bridge "
-             "[ch 1 · 1].\n")
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, out) == (1, "")
-    assert err.splitlines() == [UNGLOSSED_QUILLFEATHER]
-
-
-def test_check_recap_passes_a_term_glossed_after_its_first_use(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    recap = ("Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather — a thing from ch 1 — over the bridge "
-             "[ch 1 · 1].\n\nAsk me about anyone else.\n")
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, err) == (0, "")
-    assert out == ("Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather — a thing from ch 1 — over the bridge."
-                   "\n\nAsk me about anyone else.")
-
-
-def test_check_recap_passes_a_term_glossed_where_it_opens_a_sentence_and_used_bare_later(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    recap = ("Up to ch 1 · scene 2:\nIt starts at the bridge [ch 1 · 1]. Quillfeather, a thing from ch 1, is what "
-             "Tamsin Rook carries [ch 1 · 1]. Everyone expects quillfeather to cross the bridge with her [ch 1 · 1].\n")
-    assert check_recap(data, capsys, monkeypatch, recap)[0] == 0
-
-
-@pytest.mark.parametrize("answer", [STRAY_RECAP, BARE_TERM_RECAP])
-def test_check_recap_rules_on_names_and_terms_leave_answers_alone(data, capsys, monkeypatch, answer):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    assert check(data, capsys, monkeypatch, answer)[:2] == (0, "ok")
-
-
-def test_check_without_recap_still_prints_ok_for_the_same_text(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    assert check(data, capsys, monkeypatch, "Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1].\n")[:2] == (0, "ok")
-
-
-def long_recap(words: int) -> str:
-    """A recap `check --recap` otherwise passes, with `words` words after line 1 once its citations go."""
-    padding = " slowly" * (words - 22)
-    return (f"Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far "
-            f"bank [ch 2 · 1], watching the river{padding}.\n\nAsk me about anyone else.\n")
-
-
-def test_check_recap_fails_a_recap_over_400_words_and_gives_the_count(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    code, out, err = check_recap(data, capsys, monkeypatch, long_recap(401))
-    assert (code, out) == (1, "")
-    assert err.strip() == "the recap is 401 words after its first line: cut it to 400 or fewer"
-
-
-def test_check_recap_passes_a_recap_of_exactly_400_words(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    code, out, err = check_recap(data, capsys, monkeypatch, long_recap(400))
-    assert (code, err) == (0, "")
-    assert recap_words(out) == RECAP_WORDS_MAX
-
-
-def test_the_word_cap_leaves_answers_alone(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    assert check(data, capsys, monkeypatch, long_recap(401))[:2] == (0, "ok")
-
-
-def test_check_recap_needs_a_position(data, capsys, monkeypatch):
-    assert check_recap(data, capsys, monkeypatch, "x")[:2] == (3, NO_POSITION_LINE)
-
-
-SUPPORTED_RECAP = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far "
-                   "bank [ch 2 · 1].\n\nAsk me about anyone else.\n")
-
-
-class support_run:
-    """A stand-in support run answering its calls with `results` in turn (a callable gets the pairs); the
-    pairs of each call go in `.seen`."""
-
-    def __init__(self, *results):
-        self.results, self.seen = results, []
-
-    def __call__(self, pairs, reasons):
-        self.seen.append(pairs)
-        result = self.results[len(self.seen) - 1]
-        if isinstance(result, Exception):
-            raise result
-        if result is None:
-            reasons.append("the support run failed: exit 1: stub")
-        return result(pairs, reasons) if callable(result) else result
-
-
-def test_check_recap_fails_a_sentence_with_no_citation_and_never_asks_the_model(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    run = support_run()
-    recap = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits there.\n"
-    code, out, err = check_recap(data, capsys, monkeypatch, recap, run)
-    assert (code, out, run.seen) == (1, "", [])
-    [line] = err.splitlines()
-    assert line.startswith('sentence 2 ("She waits there')
-    assert line.endswith("no citation: end it with the citation of the line it comes from")
-
-
-def test_check_recap_fails_a_citation_past_the_reader_without_naming_what_comes_later(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    run = support_run()
-    recap = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far "
-             "bank [ch 3 · 1].\n")
-    code, out, err = check_recap(data, capsys, monkeypatch, recap, run)
-    assert (code, out, run.seen) == (1, "", [])
-    assert "sentence 2: [ch 3 · 1]: the material prints no line with this citation" in err.splitlines()
-    assert not any(later in err for later in ("Ilse", "Marrow", "thornwick", "rope", "docks"))
-
-
-@pytest.mark.parametrize("recap", [STRAY_RECAP, BARE_TERM_RECAP])
-def test_check_recap_never_asks_the_model_while_a_mechanical_check_fails(data, capsys, monkeypatch, recap):
-    say(data, capsys, "set", "ch 1 · scene 2")
-    run = support_run()
-    assert check_recap(data, capsys, monkeypatch, recap, run)[:2] == (1, "")
-    assert run.seen == []
-
-
-def test_check_recap_asks_the_model_once_with_every_tagged_sentence_and_posts_the_recap(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    run = support_run([])
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
-    assert (code, err) == (0, "")
-    assert out == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge. She waits on the far bank."
-                   "\n\nAsk me about anyone else.")
-    [pairs] = run.seen
-    assert [(p["n"], p["sentence"]) for p in pairs] == [
-        (1, "Tamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]."), (2, "She waits on the far bank [ch 2 · 1].")]
-    assert all(p["cited"] for p in pairs)
-
-
-def test_check_recap_fails_a_sentence_the_model_finds_unsupported_and_quotes_it(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    reply = json.dumps({"unsupported": [{"n": 2, "why": "the line has her sleep there, not wait"}]})
-    run = support_run(lambda pairs, reasons: unsupported(reply, pairs))
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
-    assert (code, out, len(run.seen)) == (1, "", 1)
-    [line] = err.splitlines()
-    assert line.startswith('sentence 2 ("She waits on the far bank')
-    assert "says more than [ch 2 · 1] does: the line has her sleep there, not wait" in line
-
-
-def test_check_recap_retries_a_failed_support_run_once_then_fails_closed(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    run = support_run(None, None)
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
-    assert (code, out, err.splitlines()[-1], len(run.seen)) == (1, "", discuss.SUPPORT_FAILED_LINE, 2)
-
-
-def test_check_recap_passes_when_the_retried_support_run_finds_it_supported(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    run = support_run(None, [])
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, run)
-    assert (code, err, len(run.seen)) == (0, "", 2)
-    assert out.endswith("She waits on the far bank.\n\nAsk me about anyone else.")
-
-
-def test_check_recap_posts_a_sentence_with_two_citations_cleanly(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    recap = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1] [ch 2 · 1].\n"
-    code, out, err = check_recap(data, capsys, monkeypatch, recap)
-    assert (code, err) == (0, "")
-    assert out == "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge."
-
-
-SUPPORT_PAIRS = [{"n": 1, "sentence": "Tamsin Rook crossed the bridge [ch 1 · 1].", "citations": ["ch 1 · 1"],
-                  "cited": ["- [ch 1 · 1] Tamsin Rook crossed the bridge at dusk."], "context": []}]
-
-
-def test_the_support_run_is_one_agent_exec_on_the_bots_model_at_its_default_thinking(monkeypatch):
-    sent = []
-
-    def call(args):
-        cwd = Path(args[args.index("--cwd") + 1])
-        sent.append((args, Path(args[args.index("--message-file") + 1]).read_text(encoding="utf-8"),
-                     list(cwd.iterdir()), cwd))
-        return json.dumps({"payloads": [{"text": '{"unsupported": []}'}]})
-    monkeypatch.setattr(openclaw, "call", call)
-    assert discuss._support_errors(SUPPORT_PAIRS, []) == []
-    [(args, message, in_cwd, cwd)] = sent
-    assert args[:2] == ["agent", "exec"] and "--json" in args and "--thinking" not in args
-    assert args[args.index("--model") + 1] == discuss.SUPPORT_MODEL == "deepseek/deepseek-v4-flash"
-    assert args[args.index("--timeout") + 1] == str(discuss.SUPPORT_TIMEOUT_S)
-    assert message.startswith(SUPPORT_INSTRUCTIONS.read_text(encoding="utf-8").rstrip())
-    assert "Tamsin Rook crossed the bridge [ch 1 · 1]." in message
-    assert in_cwd == [] and not cwd.exists()
-
-
-@pytest.mark.parametrize("outcome", [openclaw.OpenClawError("exit 2: timed out"), "", "Every sentence is fine.",
-                                     '{"unsupported": [{"n": 7, "why": "no such sentence"}]}'])
-def test_a_support_run_that_fails_or_answers_off_shape_is_none_never_a_pass(monkeypatch, outcome):
-    def call(args):
-        if isinstance(outcome, Exception):
-            raise outcome
-        return json.dumps({"payloads": [{"text": outcome}]})
-    monkeypatch.setattr(openclaw, "call", call)
-    reasons = []
-    assert discuss._support_errors(SUPPORT_PAIRS, reasons) is None
-    assert len(reasons) == 1 and reasons[0].startswith("the support run")
-
-
-def test_a_support_run_past_its_deadline_raises_and_names_the_reason(monkeypatch):
-    def call(args):
-        raise openclaw.OpenClawError("exit 1: Command reached its deadline")
-    monkeypatch.setattr(openclaw, "call", call)
-    reasons = []
-    with pytest.raises(discuss.SupportTimeout):
-        discuss._support_errors(SUPPORT_PAIRS, reasons)
-    assert reasons == ["the support run failed: exit 1: Command reached its deadline"]
-
-
-def test_the_support_run_waits_450_seconds():
-    assert discuss.SUPPORT_TIMEOUT_S == 450
-
-
-def test_check_recap_does_not_retry_a_timed_out_support_run(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    reason = "the support run failed: exit 1: Command reached its deadline"
-
-    def timed_out(pairs, reasons):
-        reasons.append(reason)
-        raise discuss.SupportTimeout
-    seen = []
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP,
-                                 lambda pairs, reasons: seen.append(pairs) or timed_out(pairs, reasons))
-    assert (code, out, len(seen)) == (1, "", 1)
-    assert err.splitlines() == [reason, discuss.SUPPORT_FAILED_LINE]
-
-
-def test_check_recap_prints_why_a_failed_support_run_failed_before_the_failing_line(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    code, out, err = check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, support_run(None, None))
-    assert err.splitlines() == ["the support run failed: exit 1: stub"] * 2 + [discuss.SUPPORT_FAILED_LINE]
-
-
-def test_check_recap_prints_no_reason_when_the_retry_passes(data, capsys, monkeypatch):
-    say(data, capsys, "set", "ch 2 · scene 1")
-    assert check_recap(data, capsys, monkeypatch, SUPPORTED_RECAP, support_run(None, []))[2] == ""
-
-
-def test_a_support_run_turns_an_unsupported_reply_into_a_check_error(monkeypatch):
-    reply = '{"unsupported": [{"n": 1, "why": "the line says she crossed at dusk"}]}'
-    monkeypatch.setattr(openclaw, "call", lambda args: json.dumps({"payloads": [{"text": reply}]}))
-    errors = discuss._support_errors(SUPPORT_PAIRS, [])
-    assert errors is not None and len(errors) == 1
-    assert errors[0].startswith("sentence 1 (") and "the line says she crossed at dusk" in errors[0]
 
 
 # --- the skill ---
@@ -712,44 +396,25 @@ def test_the_skill_answers_from_what_read_printed_and_keeps_the_one_fallback_wor
     assert "read 'the captain'\\''s log'" in answering  # an apostrophe in the key words
 
 
-def test_the_skill_confirms_the_position_then_recaps_from_what_recap_printed():
+def test_the_skill_confirms_the_position_then_only_starts_the_recap():
     text = SKILL.read_text(encoding="utf-8")
     flat = " ".join(text.split())
-    assert '| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap`, then `check --recap` |' in flat
+    assert '| "refresh me", "remind me what happened", "where were we?", `/recap` | `where`, then `recap` |' in flat
     recapping = flat.split("### Recapping")[1]
     assert '"Last time: <section> · scene <k> — still there?"' in recapping
     assert re.search(r"python3 -m bot\.discuss recap --thread ", text)
-    assert "line 1 is exactly the first line `recap` printed" in recapping
-    assert "300 to 350 words, never over 400 (`check` counts them)" in recapping and "never write `[chapter 0]`" in recapping
-    assert "never list the book's sections" in recapping
+    assert "Exit 0 or 3: reply with the last line it printed, word for word, and nothing else." in recapping
+    assert "Never write a recap yourself" in recapping
+    assert "--recap" not in text and "bot.recap" not in text
     assert "`place 'ch 9'`" in recapping and "`read --section" in recapping and "`read 'Kell'`" in recapping
     assert "story so far" not in flat.casefold()
 
 
-def test_the_skill_writes_a_recap_in_sentences_and_posts_what_check_recap_printed():
-    text = SKILL.read_text(encoding="utf-8")
-    recapping = " ".join(text.split("### Recapping")[1].split())
-    assert "full sentences in short paragraphs, never notes or fragments" in recapping
-    assert "open with one or two sentences that say which scene the reader reached and what happens in it" in recapping
-    assert "introduce each one by who they are the first time you name them" in recapping
-    assert "then two or three full sentences on the earlier story" in recapping
-    assert "told through what the people in \"Who is in play\" do, not scene by scene" in recapping
-    assert "name only the people in \"Who is in play\": introduce each one" in recapping
-    assert ("Anyone else is left out or is \"the one who …\" in the words of their cited line, never a made-up role; "
-            "never write a list of bare names") in recapping
-    assert "a role (\"a guard\")" not in recapping
-    assert "Name at most about eight people" not in recapping
-    assert ("a plan, wish or decision stays one (\"resolves to have him trained\" never becomes \"was trained\"); "
-            "never generalise past what a cited line says") in recapping
-    assert "prepares to" not in recapping
-    assert ("at the end of every sentence but the closing line, one per line it draws on. Write only what its cited "
-            "lines say.") in recapping
-    assert "at most one per sentence" not in recapping
-    assert f'end with the line "{RECAP_CLOSING}"' in recapping
-    assert "Post exactly what it printed, every line but the `EXIT:` line, and nothing else" in recapping
-    assert "never post the recap you wrote with its citations" in recapping
-    assert re.search(r"python3 -m bot\.discuss check --recap --thread .* <<'ANSWER'$", text, re.MULTILINE)
-    assert "Also around:" not in recapping
+def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
+    answering = " ".join(SKILL.read_text(encoding="utf-8").split("### Answering")[1].split("### Recapping")[0].split())
+    assert "The first time the answer uses one of the book's own terms" in answering
+    assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
+    assert "never explain a term those parts do not hold" in answering
 
 
 def test_the_skill_offers_no_stand_alone_signpost_for_the_earlier_story():
@@ -760,20 +425,6 @@ def test_the_skill_runs_one_command_per_exec_call_and_never_the_terminal_tool():
     flat = " ".join(SKILL.read_text(encoding="utf-8").split("## /index-book")[0].split())
     assert ("Run each command exactly as written here, one per exec call; never put two `python3 -m` commands "
             "in one call or add any other command; never call `terminal`.") in flat
-
-
-def test_the_skill_glosses_a_book_term_on_first_use_only_from_the_terms_block():
-    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
-    answering = flat.split("### Answering")[1].split("### Recapping")[0]
-    recapping = flat.split("### Recapping")[1]
-    first_use = "The first time the answer uses one of the book's own terms"
-    assert first_use in answering
-    assert "taken only from the `# Terms` or `# Glossary` part of what `read` printed" in answering
-    assert "never explain a term those parts do not hold" in answering
-    assert ("a `## Terms` word: use it only where needed, glossed right after its first use in plain words from "
-            "its line, set off by commas or dashes (—), never a hyphen, or replaced by those words. Keep every "
-            "other word as printed, never explained or swapped;") in recapping
-    assert "in plain words; their names are book terms too" not in recapping
 
 
 def test_the_skill_keeps_start_and_end_for_a_whole_section_and_sends_a_part_to_set_or_find():
@@ -833,27 +484,6 @@ def test_the_skill_fits_in_one_tool_result():
     # The bot reads SKILL.md as one tool result, cut silently at 16,000 characters; the JSON
     # wrapper and escaping add about 650, so the tail rules would be lost above this.
     assert len(SKILL.read_text(encoding="utf-8")) <= 14_500
-
-
-def test_the_skill_holds_the_recap_check_call_until_check_ends():
-    flat = " ".join(SKILL.read_text(encoding="utf-8").split())
-    assert ("`check --recap` takes minutes: give that exec call `awaitResults: true`, so it "
-            "returns only when `check` has ended; never call `process`.") in flat
-    assert "process poll" not in flat
-
-
-def test_the_skill_caps_a_recap_at_three_numbered_checks():
-    # The cap is stated before the first check and counted by check number, so a model
-    # reading "Exit 1" after a long wait knows which check it was on.
-    recapping = " ".join(SKILL.read_text(encoding="utf-8").split("### Recapping")[1].split())
-    step5 = recapping.split(" 5. Check it with `check --recap`")[1].split("Follow-ups are questions")[0]
-    cap = "A recap gets 3 checks, no more; number each one: 1, 2, 3."
-    assert cap in step5 and step5.index(cap) < step5.index("python3 -m bot.discuss check --recap")
-    assert ("Exit 1 on check 1 or 2: rewrite it, fixing every error printed, and run the next check. "
-            "Exit 1 on check 3: stop; reply as in step 4 of \"Answering\".") in step5
-    for gone in ("at most twice", "check again", "if it still fails"):
-        assert gone not in step5, gone
-    assert discuss.SUPPORT_FAILED_LINE.endswith("check the same recap again unchanged if this was check 1 or 2")
 
 
 def quoted(text: str) -> str:

@@ -19,11 +19,12 @@ fence record exists for it. A session that will not delete afterwards is a warni
 leaves the exit code as it was.
 
 recap (inside the gateway container) does the same for the current recap step of core.evaluate:
-it says "refresh me", then "yes" to the bot's position check, in one session, saves the last
-reply as the posted recap and the stdin of the session's last `bot.discuss check --recap` call
-as its checked draft (empty when there is none or the transcript will not read), and writes
-the fence record to eval/recap-fence/, with `checks`: what each `check --recap` call printed.
-Exit codes as ask.
+it says "refresh me", then "yes" to the bot's position check, in one session, waits for the
+recap job the bot started (bot.recap, which posts nothing from a run dir), and saves the job's
+last tagged draft (empty when there is none) and the text it would have posted. When the bot
+replied anything but the job's own line, that reply is saved as the posted recap instead, so a
+recap the bot wrote itself never scores as checked. The fence record goes to eval/recap-fence/,
+with `checks`: each attempt's draft, errors and notes. Exit codes as ask.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
@@ -52,7 +53,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from bot import discuss, openclaw
+from bot import discuss, openclaw, recap
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, USAGE_LINE, data_dir
 from bot.index_bot import STATUS_FILE, _resume
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, THREADS_FILE, UNKNOWN_BOOK_LINE, book_name, read_threads, thread_for, thread_name
@@ -62,7 +63,7 @@ from core.evaluate import eval_dir, next_step, recap_fence_path, recap_next_step
 from core.extract import _write_text
 from core.split import SplitNotApproved, load_approved
 
-LIVE_DATA = Path("~/.openclaw/scriptorium").expanduser()
+LIVE_DATA = recap.LIVE_DATA
 PINNED_CLONE = "~/.openclaw/tools/scriptorium"
 AGENT_DB = Path("~/.openclaw/agents/main/agent/openclaw-agent.sqlite").expanduser()
 SESSIONS_DIR = Path("~/.openclaw/agents/main/sessions").expanduser()
@@ -389,80 +390,6 @@ def tool_calls(events: list[dict]) -> list[dict]:
     return calls
 
 
-def _recap_check_stdin(command: str) -> str | None:
-    """What a `bot.discuss check --recap` shell command has on stdin, read from its heredoc as
-    bash would feed it; None for any other command."""
-    first, *rest = command.split("\n")
-    first = next((first.removesuffix("; " + e) for e in STATUS_ECHOES if first.endswith("; " + e)), first)
-    heredoc = HEREDOC.search(first)
-    if heredoc is None:
-        return None
-    words = first[:heredoc.start()].split()
-    if "--recap" not in words or not any(words[i:i + 2] == ["bot.discuss", "check"] for i in range(len(words))):
-        return None
-    if heredoc.group(1):
-        rest = [line.lstrip("\t") for line in rest]
-    delimiter = heredoc.group(3)
-    # With no terminator line bash feeds every line that follows, so the draft is all of them.
-    return "\n".join(rest[:rest.index(delimiter)] if delimiter in rest else rest)
-
-
-def checked_draft(calls: list[dict]) -> str | None:
-    """What the last `bot.discuss check --recap` shell call in `calls` had on stdin: the tagged
-    recap that `check` validated. None when the session made no such call."""
-    draft = None
-    for call in calls:
-        stdin = _recap_check_stdin(str(call.get("command"))) if call.get("tool") == "exec" else None
-        if stdin is not None:
-            draft = stdin
-    return draft
-
-
-def _result_text(result: object) -> str:
-    content = result.get("content") if isinstance(result, dict) else None
-    return "".join(p["text"] for p in content or [] if isinstance(p, dict) and isinstance(p.get("text"), str))
-
-
-def _exit_code(details: object) -> object:
-    return details.get("exitCode") if isinstance(details, dict) else None
-
-
-def _echoed_code(text: str, shell_code: object) -> object:
-    for line in reversed(text.splitlines()):
-        match = re.fullmatch(r"EXIT[:=]\s*(\d+)", line.strip())
-        if match:
-            return int(match.group(1))
-    return shell_code
-
-
-def check_outputs(events: list[dict]) -> list[dict]:
-    """What each `bot.discuss check --recap` call of the session printed, in order:
-    `{"n", "exit", "output"}`, `exit` being `check`'s own code, read from the
-    output's last `EXIT:N` line (the shell call's code when there is none), and `output` its stdout with stderr merged in,
-    so a recap that gave up keeps the reasons it was refused."""
-    outputs, pending = [], set()
-    for event in events:
-        message = event.get("message") if event.get("type") == "message" else None
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        if role == "assistant":
-            for part in message.get("content") or []:
-                if (isinstance(part, dict) and part.get("type") == "toolCall" and part.get("name") == "exec"
-                        and _recap_check_stdin(_command("exec", part.get("arguments"))) is not None):
-                    pending.add(part.get("id"))
-        elif role == "toolResult" and message.get("toolCallId") in pending:
-            pending.discard(message.get("toolCallId"))
-            outputs.append((_exit_code(message.get("details")), _result_text(message)))
-        elif role == "custom" and message.get("customType") == NESTED_TOOL:
-            details = message.get("details") or {}
-            if details.get("toolName") == "exec" and _recap_check_stdin(_command("exec", details.get("input"))) is not None:
-                result = details.get("result")
-                outputs.append((_exit_code(result.get("details") if isinstance(result, dict) else None),
-                                _result_text(result)))
-    return [{"n": n, "exit": _echoed_code(text, code), "output": text} for n, (code, text) in enumerate(outputs, 1)]
-
-
 def agent_reply(stdout: str) -> str:
     """The reply text from `openclaw agent --json` (`result.payloads[].text`), "" when it has none."""
     try:
@@ -577,23 +504,23 @@ def _ask_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> 
 
 def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> int:
     rid = step["id"]
+    recap.record_path(run_dir, book).unlink(missing_ok=True)
     reply = ""
     for text in RECAP_TURNS:
         reply = _say(run_dir, book, text, thread, session)
         if setup_reply(reply, book):
             return _setup_stop(rid, reply)
-    draft, checks = None, []
-    try:
-        events = session_events(session)
-        checks = check_outputs(events)
-        draft = checked_draft(tool_calls(events))
-    except FenceUnreadable:
-        pass
-    if draft is None:
-        # An empty draft fails the cut check, so a recap whose draft cannot be found scores as failed.
-        print(f"{rid}: no check --recap draft found in the transcript; the draft is saved empty", file=sys.stderr)
-    save_recap(run_dir, book, rid, draft or "", reply)
-    return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped", checks)
+    record = recap.wait(run_dir, book)
+    if record is None:
+        # An empty draft fails the cut check, so a recap no job wrote scores as failed.
+        print(f"{rid}: the bot started no recap job; the draft is saved empty", file=sys.stderr)
+        record = {"draft": "", "posted": reply, "checks": []}
+    elif record["state"] == "writing":
+        print(f"{rid}: the recap job died before it finished; see {run_dir / book / recap.LOG_FILE}", file=sys.stderr)
+    posted = record["posted"] if reply.strip() == recap.STARTED_LINE else reply
+    save_recap(run_dir, book, rid, record["draft"], posted)
+    return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped",
+                          record["checks"])
 
 
 def _in_session(run_dir: Path, book: str, step: dict,

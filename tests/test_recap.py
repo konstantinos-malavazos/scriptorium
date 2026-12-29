@@ -1,0 +1,335 @@
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from bot import openclaw, recap
+from core.brief import RECAP_WORDS_MAX, Position, recap_words
+from core.extract import run as index
+from core.reader import move_to
+from core.support import RECAP_CLOSING, SUPPORT_INSTRUCTIONS
+from tests.index_fixture import StubWorker, fixture_split, write_split
+
+BOOK = "fx"
+THREAD = "500"
+AT = Position(2, 1)
+DRAFT = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits on the far "
+         "bank [ch 2 · 1].\n\nAsk me about anyone else.")
+POSTED = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge. She waits on the far bank."
+          "\n\nAsk me about anyone else.")
+UNCITED = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits there."
+SUPPORTED = '{"unsupported": []}'
+UNSUPPORTED = '{"unsupported": [{"n": 2, "why": "the line has her sleep there, not wait"}]}'
+DEADLINE = openclaw.OpenClawError("exit 1: Command reached its deadline")
+BROKEN = openclaw.OpenClawError("exit 1: stub")
+LATER = ("Ilse", "Marrow", "thornwick", "rope", "docks", "ch 3")
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    """An indexed book with the reader at AT, in what counts as the live data folder."""
+    write_split(tmp_path, BOOK, fixture_split())
+    index(tmp_path, BOOK, "# Worker instructions\n\nReply with one JSON object.", StubWorker())
+    (tmp_path / "threads.json").write_text(json.dumps({THREAD: BOOK}), encoding="utf-8")
+    move_to(tmp_path, BOOK, AT)
+    monkeypatch.setattr(recap, "LIVE_DATA", tmp_path)
+    return tmp_path
+
+
+class Models:
+    """Stands in for openclaw: `drafts` answer the writer's runs and `verdicts` the support runs, in turn
+    (an exception is raised; a dict is the whole `--json` envelope). Posts go to `.posts`."""
+
+    def __init__(self, drafts=(), verdicts=()):
+        self.drafts, self.verdicts = list(drafts), list(verdicts)
+        self.written, self.judged, self.posts, self.runs = [], [], [], []
+
+    def __call__(self, args):
+        if args[:2] == ["message", "send"]:
+            self.posts.append((args[args.index("--target") + 1], args[args.index("--message") + 1]))
+            return "{}"
+        assert args[:2] == ["agent", "exec"]
+        cwd = Path(args[args.index("--cwd") + 1])
+        message = Path(args[args.index("--message-file") + 1]).read_text(encoding="utf-8")
+        self.runs.append((args, list(cwd.iterdir()), cwd))
+        writer = message.startswith(recap.WRITER_INSTRUCTIONS.read_text(encoding="utf-8").rstrip())
+        (self.written if writer else self.judged).append(message)
+        result = (self.drafts if writer else self.verdicts).pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return json.dumps(result if isinstance(result, dict) else {"payloads": [{"text": result}]})
+
+
+@pytest.fixture
+def models(monkeypatch):
+    def make(drafts=(), verdicts=()):
+        fake = Models(drafts, verdicts)
+        monkeypatch.setattr(openclaw, "call", fake)
+        return fake
+    return make
+
+
+def job(data, at: Position = AT) -> tuple[int, dict]:
+    """Run the job in this process, from the record `start` leaves."""
+    recap._save(data, BOOK, {"state": "writing", "position": {"order": at.order, "scene": at.scene},
+                             "draft": "", "posted": "", "checks": []})
+    code = recap.run(data, BOOK)
+    return code, recap.read_record(data, BOOK)
+
+
+# --- what gets posted ---
+
+def test_a_draft_that_passes_is_posted_once_without_its_citations(data, models):
+    fake = models([DRAFT], [SUPPORTED])
+    code, record = job(data)
+    assert code == 0
+    assert fake.posts == [(f"channel:{THREAD}", POSTED)]
+    assert (record["state"], record["draft"], record["posted"]) == ("posted", DRAFT, POSTED)
+    assert record["checks"] == [{"n": 1, "draft": DRAFT, "errors": [], "notes": []}]
+
+
+def test_a_rejected_draft_goes_back_with_its_errors_and_only_the_passing_one_is_posted(data, models):
+    fake = models([UNCITED, DRAFT, DRAFT], [UNSUPPORTED, SUPPORTED])
+    code, record = job(data)
+    assert code == 0 and fake.posts == [(f"channel:{THREAD}", POSTED)]
+    first, second, third = fake.written
+    assert "# Your last draft" not in first
+    assert UNCITED in second and 'sentence 2 ("She waits there' in second and "no citation" in second
+    assert DRAFT in third and "the line has her sleep there, not wait" in third and UNCITED not in third
+    assert [len(c["errors"]) for c in record["checks"]] == [1, 1, 0]
+
+
+def test_after_three_rejected_drafts_the_thread_gets_the_give_up_line_and_no_draft(data, models):
+    fake = models([UNCITED] * 4, [])
+    code, record = job(data)
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert len(fake.written) == 3 and fake.judged == []
+    assert record["state"] == "gave_up" and len(record["checks"]) == 3
+
+
+@pytest.mark.parametrize("draft", ["", BROKEN, DEADLINE,
+                                   {"payloads": [{"text": DRAFT}], "toolSummary": {"calls": 2, "tools": ["exec"]}}])
+def test_a_writer_that_fails_or_uses_a_tool_never_gets_its_draft_checked_or_posted(data, models, draft):
+    fake = models([draft] * 3, [])
+    code, record = job(data)
+    assert code == 1 and fake.judged == []
+    assert fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
+    assert record["state"] == "failed" and record["draft"] == ""
+    assert len(record["checks"]) == 3 and all(c["errors"] for c in record["checks"])
+
+
+def test_a_support_check_that_cannot_run_fails_closed_and_rechecks_the_same_draft(data, models):
+    fake = models([DRAFT], [BROKEN, "no json here", DEADLINE, SUPPORTED])
+    code, record = job(data)
+    assert code == 0 and len(fake.written) == 1 and len(fake.judged) == 4
+    assert [c["errors"] for c in record["checks"]] == [[recap.SUPPORT_FAILED_LINE]] * 2 + [[]]
+    assert record["checks"][0]["notes"] == ["the support run failed: exit 1: stub",
+                                            "the support run's reply was not readable"]
+
+
+def test_a_support_check_that_never_runs_posts_no_recap(data, models):
+    fake = models([DRAFT], [DEADLINE] * 3)
+    code, record = job(data)
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
+    assert record["state"] == "failed"
+
+
+def test_a_recap_is_not_posted_once_the_reader_moved(data, models, monkeypatch):
+    fake = models([DRAFT], [SUPPORTED])
+
+    def call(args):
+        out = fake(args)
+        if fake.judged and not fake.posts:
+            move_to(data, BOOK, Position(1, 1))
+        return out
+    monkeypatch.setattr(openclaw, "call", call)
+    code, record = job(data)
+    assert code == 1 and record["state"] == "moved"
+    assert fake.posts == [(f"channel:{THREAD}", recap.MOVED_LINE)]
+
+
+def test_a_job_that_breaks_tells_the_thread_and_raises(data, models, monkeypatch):
+    fake = models()
+
+    def broken(*args):
+        raise OSError("disk")
+    monkeypatch.setattr(recap, "gather", broken)
+    with pytest.raises(OSError):
+        job(data)
+    assert fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
+    assert recap.read_record(data, BOOK)["state"] == "failed"
+
+
+def test_a_post_that_fails_is_recorded_as_failed(data, models, monkeypatch):
+    fake = models([DRAFT], [SUPPORTED])
+
+    def call(args):
+        if args[0] == "message":
+            raise BROKEN
+        return fake(args)
+    monkeypatch.setattr(openclaw, "call", call)
+    with pytest.raises(openclaw.OpenClawError):
+        job(data)
+    record = recap.read_record(data, BOOK)
+    assert (record["state"], record["posted"]) == ("failed", "")
+
+
+def test_outside_the_live_data_folder_nothing_is_posted(data, models, monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(recap, "LIVE_DATA", tmp_path_factory.mktemp("live"))
+    fake = models([DRAFT], [SUPPORTED])
+    code, record = job(data)
+    assert code == 0 and fake.posts == []
+    assert (record["state"], record["posted"]) == ("posted", POSTED)
+
+
+# --- what the models are given ---
+
+def test_the_writer_gets_the_material_up_to_the_scene_and_nothing_past_it(data, models):
+    fake = models([DRAFT], [SUPPORTED])
+    job(data)
+    material = fake.written[0].split("# The material\n\n")[1]
+    assert material.splitlines()[0] == "Up to ch 2 · scene 1:"
+    assert "[ch 1 · 1]" in material and "[ch 2 · 1]" in material
+    assert not any(later in fake.written[0].split("# The material")[1] for later in LATER)
+
+
+def test_the_material_stops_at_the_readers_scene(data):
+    text = recap.gather(data, BOOK, Position(3, 2)).text
+    assert "[ch 3 · 2]" in text and "[ch 3 · 3]" not in text
+
+
+def test_both_runs_are_throwaway_sessions_on_the_bots_model_in_an_empty_folder(data, models):
+    fake = models([DRAFT], [SUPPORTED])
+    job(data)
+    for (args, in_cwd, cwd), timeout in zip(fake.runs, (recap.WRITER_TIMEOUT_S, recap.SUPPORT_TIMEOUT_S), strict=True):
+        assert "--json" in args and "--thinking" not in args
+        assert args[args.index("--model") + 1] == "deepseek/deepseek-v4-flash"
+        assert args[args.index("--timeout") + 1] == str(timeout)
+        assert in_cwd == [] and not cwd.exists()
+    [judged] = fake.judged
+    assert judged.startswith(SUPPORT_INSTRUCTIONS.read_text(encoding="utf-8").rstrip())
+    assert "Tamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]." in judged
+
+
+# --- the check's own rules: none of these reaches the support model ---
+
+def rejected(data, models, draft: str, at: Position = AT) -> list[str]:
+    fake = models()
+    checked = recap.check(draft, recap.gather(data, BOOK, at))
+    assert fake.judged == []
+    return checked.errors
+
+
+@pytest.mark.parametrize("draft", ["Up to ch 3 · scene 1:\nTamsin Rook crossed [ch 1 · 1].",
+                                   "Up to ch 2 · scene 1:\nTamsin Rook crossed a bridge.",
+                                   "Up to ch 2 · scene 1:\nShe crossed [ch 1 · 1]. He isn't named here [ch 1 · 1].",
+                                   "Up to ch 2 · scene 1:\n\nAsk me about anyone else.",
+                                   "Up to ch 2 · scene 1:\nThat's not in what you've read so far.",
+                                   "Here is the recap.\n" + DRAFT])
+def test_a_draft_off_the_answer_rules_is_rejected(data, models, draft):
+    assert rejected(data, models, draft)
+
+
+def test_a_citation_past_the_reader_is_rejected_without_naming_what_comes_later(data, models):
+    errors = rejected(data, models, DRAFT.replace("[ch 2 · 1]", "[ch 3 · 1]"))
+    assert "sentence 2: [ch 3 · 1]: the material prints no line with this citation" in errors
+    assert not any(later in e for later in LATER[:-1] for e in errors)
+
+
+@pytest.mark.parametrize("stray", ["the [bridge", "the bridge]"])
+def test_a_bracket_left_after_the_citations_go_is_rejected(data, models, stray):
+    assert any("bracket" in e for e in rejected(data, models, DRAFT.replace("the bridge", stray)))
+
+
+def test_a_name_outside_who_is_in_play_is_rejected(data, models):
+    # Orrin Vale is known at ch 1 · scene 2, but not in play.
+    draft = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
+    [error] = rejected(data, models, draft, Position(1, 2))
+    assert error.startswith('"Orrin Vale" is not in "Who is in play": leave them out')
+
+
+@pytest.mark.parametrize("carried", ["quillfeather", "the Great Quillfeather, where ninety died,"])
+def test_a_book_term_without_its_gloss_is_rejected(data, models, carried):
+    draft = f"Up to ch 1 · scene 2:\nTamsin Rook carries {carried} over the bridge [ch 1 · 1].\n"
+    [error] = rejected(data, models, draft, Position(1, 2))
+    assert error.startswith('"quillfeather" is a book term: put its plain meaning right after its first use')
+
+
+@pytest.mark.parametrize("body", [
+    "Tamsin Rook carries quillfeather — a thing from ch 1 — over the bridge [ch 1 · 1].",
+    "It starts at the bridge [ch 1 · 1]. Quillfeather, a thing from ch 1, is what Tamsin Rook carries [ch 1 · 1]. "
+    "Everyone expects quillfeather to cross the bridge with her [ch 1 · 1]."])
+def test_a_book_term_with_its_gloss_passes(data, models, body):
+    models(verdicts=[SUPPORTED])
+    assert recap.check(f"Up to ch 1 · scene 2:\n{body}", recap.gather(data, BOOK, Position(1, 2))).errors == []
+
+
+def long_draft(words: int) -> str:
+    return DRAFT.replace("far bank", "far bank" + " slowly" * (words - recap_words(POSTED)))
+
+
+def test_the_word_cap_counts_the_posted_text(data, models):
+    assert rejected(data, models, long_draft(401)) == [
+        "the recap is 401 words after its first line: cut it to 400 or fewer"]
+    models(verdicts=[SUPPORTED])
+    checked = recap.check(long_draft(400), recap.gather(data, BOOK, AT))
+    assert checked.errors == [] and recap_words(checked.posted) == RECAP_WORDS_MAX
+
+
+def test_two_citations_on_a_sentence_are_both_taken_out(data, models):
+    models(verdicts=[SUPPORTED])
+    draft = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1] [ch 2 · 1]."
+    assert recap.check(draft, recap.gather(data, BOOK, AT)).posted == (
+        "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge.")
+
+
+# --- launching the job ---
+
+def test_start_runs_the_job_detached_and_refuses_a_second_until_it_ends(data, tmp_path, monkeypatch):
+    # A real child process, with a stand-in `openclaw` on PATH that is slow and then fails.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "openclaw"
+    stub.write_text("#!/bin/sh\nsleep 0.5\nexit 1\n", encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert recap.start(data, BOOK, AT) == recap.STARTED_LINE
+    assert recap.start(data, BOOK, AT) == recap.ALREADY_LINE
+    started = time.monotonic()
+    record = recap.wait(data, BOOK)
+    assert time.monotonic() - started > 0.5
+    assert (record["state"], record["position"]) == ("failed", {"order": 2, "scene": 1})
+    assert len(record["checks"]) == 3
+    assert "failed after 3 checks" in (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")
+    assert recap.start(data, BOOK, AT) == recap.STARTED_LINE
+    recap.wait(data, BOOK)
+
+
+def test_waiting_for_a_book_with_no_recap_returns_none(data):
+    assert recap.wait(data, BOOK) is None
+
+
+def test_the_module_runs_on_the_standard_library_alone():
+    done = subprocess.run([sys.executable, "-S", "-m", "bot.recap", "--help"], cwd=recap.CLONE_ROOT,
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+
+
+# --- the writer's instructions ---
+
+def test_the_writer_instructions_state_what_the_check_enforces():
+    text = " ".join(recap.WRITER_INSTRUCTIONS.read_text(encoding="utf-8").split())
+    for phrase in ("Write from the material below alone", "use no tools", "never over 400", "never notes or fragments",
+                   'tell the reader outright that this is where they are now',
+                   'Name only the people in "Who is in play"', "never a made-up role",
+                   "at the end of every sentence but the closing line, one per line it draws on",
+                   'A plan, wish or decision stays one', "never write `[chapter 0]`",
+                   "Never list the book's sections", "what is left is still a full sentence", "no code fence",
+                   f"`{RECAP_CLOSING}`"):
+        assert phrase.lower() in text.lower(), phrase
+    for hedge in recap.HEDGES:
+        assert hedge in text, hedge

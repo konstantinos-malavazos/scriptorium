@@ -43,6 +43,8 @@ description of a person or a gloss of a term, from its context lines. Accept:
   match that term's line, even when the cited line only names the term. So is a plain word
   that is a true general name for what the line names: "birds" for "two trained
   marsh-hawks", "a boat" for "the skiff";
+- words that tell the reader this is where they are now ("You are at the point where …"),
+  around a fact the cited lines state;
 - a plan, a wish, a fear or a decision stated as one. "He means to leave" is supported by
   "he decides to leave";
 - a mild word of colour that only names what the cited lines plainly show: "careful" for
