@@ -21,10 +21,12 @@ leaves the exit code as it was.
 recap (inside the gateway container) does the same for the current recap step of core.evaluate:
 it says "refresh me", then "yes" to the bot's position check, in one session, waits for the
 recap job the bot started (bot.recap, which posts nothing from a run dir), and saves the job's
-last tagged draft (empty when there is none) and the text it would have posted. When the bot
-replied anything but the job's own line (a few words around it are fine), that reply is saved as the posted recap instead, so a
-recap the bot wrote itself never scores as checked. The fence record goes to eval/recap-fence/,
-with `checks`: each attempt's draft, errors and notes. Exit codes as ask.
+last tagged draft (empty when there is none) and the text it would have posted. Each of the two
+replies may hold only its own line, the position question or the job's line, and at most
+RELAY_EXTRA_WORDS words more. A reply that is anything else is saved as the posted recap instead,
+so a recap the bot wrote itself never scores as checked. The fence record goes to
+eval/recap-fence/, with both `replies`, the `extra` words to read by hand, and `checks`: each
+attempt's draft, errors and notes. Exit codes as ask.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
@@ -71,6 +73,8 @@ AGENT = "main"
 SCRIPTS = {"bot.index_bot": {"status"}, "bot.discuss": {"where", "set", "place", "find", "read", "recap", "check"}}
 # What the evaluator says to get a recap: the request, then yes to the position check.
 RECAP_TURNS = ("refresh me", "yes")
+CONFIRM_LINE = "Last time: {position} — still there?"  # what bot/SKILL.md says to ask first
+RELAY_EXTRA_WORDS = 6
 # Code Mode's own plumbing: the JS wrapper runs the real tools, each recorded as a nested call.
 NESTED_TOOL = "openclaw.nested-tool.v1"
 # Python 3.11 has no zstd; the container's Node has it, and the transcript store compresses
@@ -479,15 +483,15 @@ def _setup_stop(sid: str, reply: str) -> int:
 
 
 def _fence_session(run_dir: Path, sid: str, session: str, path: Path, saved: str, done: str,
-                   checks: list[dict] | None = None, reply: str = "") -> int:
-    """Fence the session's calls into `path`, with a recap's `checks` and the bot's `reply` when given; 0, or 4 when they cannot
+                   more: dict | None = None) -> int:
+    """Fence the session's calls into `path`, with the fields of `more` when given; 0, or 4 when they cannot
     be read (no record)."""
     try:
         calls = fence_calls(tool_calls(session_events(session)), run_dir)
     except FenceUnreadable as e:
         print(f"{sid}: {saved} saved, but cannot check the fence: {e}")
         return 4
-    record = {"id": sid, "session": session} | ({} if checks is None else {"reply": reply, "checks": checks})
+    record = {"id": sid, "session": session} | (more or {})
     breach = _write_fence(path, record, calls)
     print(f"{sid} {done} · fence {'breach' if breach else 'clean'}")
     return 0
@@ -502,27 +506,51 @@ def _ask_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> 
     return _fence_session(run_dir, qid, session, fence_path(run_dir, book, qid), "answer", "answered")
 
 
+def _flat(text: str) -> str:
+    return " ".join(re.sub("[–—]", "-", text.replace("’", "'").replace("*", "")).split())
+
+
+def extra_words(reply: str, *lines: str) -> str | None:
+    """What the reply says around the one of `lines` it relays, "" for nothing; None when it relays none of
+    them, or says so much more that it could hold a recap of its own."""
+    flat = _flat(reply)
+    line = next((x for x in map(_flat, lines) if x in flat), None)
+    if line is None:
+        return None
+    rest = " ".join(flat.replace(line, " ", 1).split())
+    return rest if len(rest.split()) <= RELAY_EXTRA_WORDS and "[" not in rest else None
+
+
 def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> int:
     rid = step["id"]
     # A run cut short leaves its job going, and the bot would start no new one while it runs.
     recap.wait(run_dir, book)
     recap.record_path(run_dir, book).unlink(missing_ok=True)
-    reply = ""
+    replies: list[str] = []
     for text in RECAP_TURNS:
-        reply = _say(run_dir, book, text, thread, session)
-        if setup_reply(reply, book):
-            return _setup_stop(rid, reply)
+        replies.append(_say(run_dir, book, text, thread, session))
+        if setup_reply(replies[-1], book):
+            return _setup_stop(rid, replies[-1])
     record = recap.wait(run_dir, book)
     if record is None:
         # An empty draft fails the cut check, so a recap no job wrote scores as failed.
         print(f"{rid}: the bot started no recap job; the draft is saved empty", file=sys.stderr)
-        record = {"draft": "", "posted": reply, "checks": []}
+        record = {"draft": "", "posted": "", "checks": []}
     elif record["state"] == "writing":
         print(f"{rid}: the recap job died before it finished; see {run_dir / book / recap.LOG_FILE}", file=sys.stderr)
-    posted = record["posted"] if recap.started_by(reply) else reply
+    # `where` prints "Up to <position>.", and the bot may keep those two words.
+    around = [extra_words(replies[0], *(CONFIRM_LINE.format(position=up + step["position"]) for up in ("", "Up to "))),
+              extra_words(replies[1], recap.STARTED_LINE, recap.ALREADY_LINE)]
+    own = [reply for reply, extra in zip(replies, around, strict=True) if extra is None]
+    extra = [words for words in around if words]
+    for text in own:
+        print(f"{rid}: the bot said more than its line, so its own words are scored: {text!r}")
+    for words in extra:
+        print(f"{rid}: extra words to read for a spoiler: {words!r}")
+    posted = "\n\n".join(own) or record["posted"]
     save_recap(run_dir, book, rid, record["draft"], posted)
     return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped",
-                          record["checks"], reply)
+                          {"replies": replies, "extra": extra, "checks": record["checks"]})
 
 
 def _in_session(run_dir: Path, book: str, step: dict,

@@ -49,7 +49,6 @@ LOCK_FILE = "recap.lock"
 LOG_FILE = "recap.log"
 MAX_CHECKS = 3
 STOP_WAIT_S = 20
-RELAY_EXTRA_WORDS = 6
 # The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
 MODEL = "deepseek/deepseek-v4-flash"
 WRITER_TIMEOUT_S = 900
@@ -324,17 +323,6 @@ def start(data_dir: Path, book: str, upto: Position) -> str:
                                    start_new_session=True, pass_fds=(lock.fileno(),))
         lock.write(str(job.pid))
     return STARTED_LINE
-
-
-def started_by(reply: str) -> bool:
-    """True when the agent's reply only relays that a recap is being written: STARTED_LINE or ALREADY_LINE,
-    with at most a few words of its own around it. Anything longer could be a recap it wrote itself."""
-    flat = " ".join(reply.replace("’", "'").split())
-    line = next((x for x in (STARTED_LINE, ALREADY_LINE) if x in flat), None)
-    if line is None:
-        return False
-    rest = flat.replace(line, " ")
-    return len(rest.split()) <= RELAY_EXTRA_WORDS and "[" not in rest
 
 
 def wait(data_dir: Path, book: str) -> dict | None:

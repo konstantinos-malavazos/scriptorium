@@ -352,19 +352,6 @@ def test_a_pid_that_is_no_recap_job_is_never_signalled(tmp_path, monkeypatch):
         assert recap._stop_job(tmp_path / "lock") is False
 
 
-@pytest.mark.parametrize("reply", [recap.STARTED_LINE, recap.ALREADY_LINE, recap.STARTED_LINE.replace("'", "’"),
-                                   "Starting it now.\n\n" + recap.STARTED_LINE, recap.STARTED_LINE + "\n"])
-def test_a_reply_that_relays_the_jobs_line_counts_as_relayed(reply):
-    assert recap.started_by(reply)
-
-
-@pytest.mark.parametrize("reply", ["", "Ready.", POSTED, DRAFT, recap.STARTED_LINE + "\n\n" + POSTED,
-                                   "Tamsin crossed the bridge and now waits there. " + recap.STARTED_LINE,
-                                   "She waits [ch 2 · 1]. " + recap.STARTED_LINE])
-def test_a_reply_with_a_recap_of_its_own_never_counts_as_relayed(reply):
-    assert not recap.started_by(reply)
-
-
 def test_waiting_for_a_book_with_no_recap_returns_none(data):
     assert recap.wait(data, BOOK) is None
 

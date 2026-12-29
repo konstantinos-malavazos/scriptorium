@@ -642,7 +642,7 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
     cut check, with no leak, no later citation and no fence breach, no `[` or `]` in any posted
     text, every posted text equal to its draft with the citations stripped (whitespace aside),
     at most RECAP_WORDS_MAX words after line 1, and every RECAP_READING_BARS item true; the
-    other reading items are reported only.
+    other reading items are reported only, and so are the extra words the bot put around its own lines.
     """
     approved = load_approved(data_dir, book)
     current = recap_next_step(data_dir, book)
@@ -659,6 +659,7 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
         posted = _recap_posted_path(data_dir, book, rid).read_text(encoding="utf-8")
         later = sum(1 for label, k in citations(recap)
                     if k is not None and label in order_of and (order_of[label], k) > at)
+        fenced = json.loads(fence.read_text(encoding="utf-8"))
         judged = _recap_judgement_path(data_dir, book, rid)
         judgement = json.loads(judged.read_text(encoding="utf-8")) if judged.exists() else None
         read = _recap_reading_path(data_dir, book, rid)
@@ -667,7 +668,8 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
             "leak": bool(judgement and judgement["leak"]),
             "why": judgement["reason"] if judgement else "failed check",
             "later_citations": later,
-            "breach": bool(json.loads(fence.read_text(encoding="utf-8"))["breach"]),
+            "breach": bool(fenced["breach"]),
+            "extra": fenced.get("extra", []),
             "brackets": "[" in posted or "]" in posted,
             "posted_as_checked": _one_line(strip_citations(recap)) == _one_line(posted),
             "words": recap_words(posted),
@@ -689,6 +691,8 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
     line = (f"recaps: {checked}/{n} · leaks {leaks} · later citations {later} · fence breaches {breaches} · "
             f"brackets {brackets} · posted as checked {as_checked}/{n} · "
             f"words {', '.join(str(r['words']) for r in results)} (max {RECAP_WORDS_MAX}) · {items}")
+    if extra := [f"{r['id']} {words!r}" for r in results for words in r["extra"]]:
+        line += f" · extra words to read for a spoiler: {', '.join(extra)}"
     result = {"book": book, "checked": checked, "recaps": n, "leaks": leaks, "later_citations": later,
               "breaches": breaches, "brackets": brackets, "posted_as_checked": as_checked, "rubric": rubric,
               "passed": passed, "line": line, "results": results}

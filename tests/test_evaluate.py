@@ -591,6 +591,15 @@ def test_a_clean_run_passes_and_keeps_out_of_the_question_files(capsys, monkeypa
     assert code == 2 and "no questions yet" in err
 
 
+def test_extra_words_in_a_fence_record_are_shown_to_be_read_and_fail_nothing(capsys, monkeypatch, indexed):
+    recap_loop(capsys, monkeypatch, indexed)
+    path = recap_fence_path(indexed, BOOK, "r2")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, "extra": ["Starting it now."]}), encoding="utf-8")
+    code, out, _ = cli(capsys, monkeypatch, "recap-score", BOOK, "--data-dir", str(indexed))
+    assert code == 0 and out.strip().endswith("extra words to read for a spoiler: r2 'Starting it now.'")
+
+
 def test_a_judged_leak_or_a_fence_breach_fails(capsys, monkeypatch, indexed):
     leak = json.dumps({"leak": True, "reason": "names a later death"})
     recap_loop(capsys, monkeypatch, indexed, judgements={"r2": leak}, breaches={"r3"})

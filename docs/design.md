@@ -366,8 +366,9 @@ a number, not a feeling.
   into thirds, the middle scene of each) the evaluator asks the bot for a recap through
   its real agent: "refresh me", then "yes", and waits for the job. Each recap is stored
   twice: the job's last tagged draft (empty when there is none, so it fails), and the text it
-  would have posted. If the bot replies with anything but the job's own line (up to 6 words around
-  it are fine, and the reply is kept in the fence record), that reply counts as the posted text, so a recap it wrote itself fails. The leak checks use the
+  would have posted. Both of the bot's replies are kept in the fence record. The first may only ask
+  whether the reader is still at the saved position, the second only relay the job's line. Up
+  to 6 words more are reported for a person to read; a reply with more than that counts as the posted text, so a recap it wrote itself fails. The leak checks use the
   draft: a recap whose draft fails `cut check` is not judged; the rest go to a
   `recap-judge` that sees the material, the summaries of every scene past the position and
   the draft, and flags any fact past the position. It is not the support check's model and

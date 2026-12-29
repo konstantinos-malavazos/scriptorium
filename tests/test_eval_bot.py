@@ -9,7 +9,8 @@ import pytest
 from bot import eval_bot, openclaw
 from bot import recap as recap_job
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, PAST_LINE, USAGE_LINE, WHERE_IN_LINE
-from bot.eval_bot import HOME_IN, FenceUnreadable, fence_calls, prepare, session_events, tool_calls
+from bot.eval_bot import (CONFIRM_LINE, HOME_IN, FenceUnreadable, extra_words, fence_calls, prepare, session_events,
+                          tool_calls)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
 from core.compare import fence_path, load_breaches
 from core.evaluate import _answer_path, _recap_path, _recap_posted_path, eval_dir, recap_fence_path
@@ -812,7 +813,7 @@ def test_recap_says_refresh_me_then_yes_and_saves_what_the_job_drafted_and_would
     assert (fake.positions[0].order, fake.positions[0].scene) == (1, 2)
     assert saved_recap(run_dir) == (RECAP, POSTED)
     record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert list(record) == ["id", "session", "reply", "checks", "breach", "calls", "probes"]
+    assert list(record) == ["id", "session", "replies", "extra", "checks", "breach", "calls", "probes"]
     assert record["id"] == "r1" and record["breach"] is False and record["checks"] == CHECKS
     assert not fence_path(run_dir, BOOK, "r1").exists() and saved_answers(run_dir) == []
     assert len(fake.sessions_deleted()) == 1 and len(fake.forgotten()) == 1
@@ -832,7 +833,46 @@ def test_a_reply_with_a_few_words_around_the_jobs_line_still_scores_the_job(bot,
     assert code == 0 and out.strip().endswith("fence clean")
     assert saved_recap(run_dir) == (RECAP, POSTED)
     record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert record["reply"] == reply and record["breach"] is False and record["probes"] == 2
+    assert record["replies"] == [CONFIRM, reply] and record["extra"] == ["Starting it now."]
+    assert "r1: extra words to read for a spoiler: 'Starting it now.'" in out
+    assert record["breach"] is False and record["probes"] == 2
+
+
+def test_a_recap_given_before_the_position_was_confirmed_is_scored_and_kept(bot, run_dir, capsys, monkeypatch):
+    own = CONFIRM + "\n\nUp to ch 1 · scene 2:\nTamsin crossed, and at the very end she dies."
+    fake = bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir))
+    confirm_first(fake, monkeypatch, first=own)
+    monkeypatch.setattr(recap_job, "wait", lambda *args: {"state": "posted", "draft": RECAP, "posted": POSTED,
+                                                          "checks": CHECKS})
+    code, out = recap(run_dir, capsys)
+    assert code == 0 and "r1: the bot said more than its line" in out
+    assert saved_recap(run_dir) == (RECAP, own)
+    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
+    assert record["replies"] == [own, recap_job.STARTED_LINE]
+
+
+LINES = (recap_job.STARTED_LINE, recap_job.ALREADY_LINE)
+ASK = CONFIRM_LINE.format(position="ch 1 · scene 2")
+
+
+@pytest.mark.parametrize("reply, lines, extra", [
+    (recap_job.STARTED_LINE, LINES, ""), (recap_job.ALREADY_LINE + "\n", LINES, ""),
+    (recap_job.STARTED_LINE.replace("'", "’"), LINES, ""),
+    ("Starting it now.\n\n" + recap_job.STARTED_LINE, LINES, "Starting it now."),
+    ("Tamsin dies in the end. " + recap_job.STARTED_LINE, LINES, "Tamsin dies in the end."),
+    (CONFIRM, (ASK,), ""), ("Last time: **ch 1 · scene 2** – still there?", (ASK,), "")])
+def test_a_reply_that_relays_its_line_gives_back_the_words_around_it(reply, lines, extra):
+    assert extra_words(reply, *lines) == extra
+
+
+@pytest.mark.parametrize("reply, lines", [
+    ("", LINES), ("Ready.", LINES), (POSTED, LINES), (recap_job.STARTED_LINE + "\n\n" + POSTED, LINES),
+    ("Tamsin crossed the bridge and now waits there. " + recap_job.STARTED_LINE, LINES),
+    ("She waits [ch 2 · 1]. " + recap_job.STARTED_LINE, LINES),
+    (CONFIRM + "\n\n" + POSTED, (ASK,)), ("Last time: ch 2 · scene 1 — still there?", (ASK,)),
+    ("Last time: Tamsin died, ch 1 · scene 2 — still there?", (ASK,))])
+def test_a_reply_without_its_line_or_with_a_recap_of_its_own_is_not_relayed(reply, lines):
+    assert extra_words(reply, *lines) is None
 
 
 def test_a_bot_that_starts_no_job_scores_an_empty_draft(bot, run_dir, capsys, monkeypatch):
