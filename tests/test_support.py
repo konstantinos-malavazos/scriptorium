@@ -4,8 +4,8 @@ import pytest
 
 from core.brief import Position, build_recap, render_recap
 from core.cut import check_answer, position_line
-from core.support import (RECAP_CLOSING, SUPPORT_INSTRUCTIONS, cited_lines, pair_sentences, sentences,
-                          support_message, unsupported)
+from core.support import (RECAP_CLOSING, SUPPORT_INSTRUCTIONS, cited_lines, pair_sentences, rejected_sentences,
+                          sentences, support_message, unsupported, without_sentences)
 from tests.index_fixture import _approved_unit
 
 LABEL_STYLES = [lambda o: f"ch {o}", lambda o: f"§{o}"]
@@ -403,3 +403,20 @@ def test_every_pair_cites_what_the_check_accepts(label):
     assert check_answer(answer, approved, upto) == []
     pairs, errors = pair_sentences(answer, material, recap["key"])
     assert errors == [] and [p["n"] for p in pairs] == [1, 2, 3, 4]
+
+
+def test_every_rejection_the_model_can_give_names_its_sentence():
+    errors = unsupported(reply((1, 'it says "arrived".'), not_full=[3]), PAIRS)
+    assert rejected_sentences(errors) == [1, 3]
+    assert rejected_sentences([]) is None and rejected_sentences([*errors, "the recap is 401 words"]) is None
+    uncited = 'sentence 2 ("She waits there…"): no citation: end it with the citation of the line it comes from'
+    assert rejected_sentences([uncited]) is None
+
+
+def test_taking_sentences_out_keeps_every_other_one_word_for_word():
+    draft = "Up to ch 1 · scene 1:\nDr. Vale ran [a · 1]. He \"won.\" [a · 2]\nThen rain [a · 3].\n\nDusk fell [a · 4].\n\n" + RECAP_CLOSING
+    all_of_it = sentences(draft)
+    assert len(all_of_it) == 4
+    for gone in ({2}, {3}, {4}, {2, 4}, {1, 2}):
+        assert sentences(without_sentences(draft, gone)) == [s for n, s in enumerate(all_of_it, 1) if n not in gone]
+        assert without_sentences(draft, gone).endswith("\n\n" + RECAP_CLOSING)

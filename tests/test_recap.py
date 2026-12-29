@@ -77,7 +77,7 @@ def models(monkeypatch):
 def job(data, at: Position = AT) -> tuple[int, dict]:
     """Run the job in this process, from the record `start` leaves."""
     recap._save(data, BOOK, {"state": "writing", "position": {"order": at.order, "scene": at.scene},
-                             "draft": "", "posted": "", "checks": []})
+                             "draft": "", "cut": [], "posted": "", "checks": []})
     code = recap.run(data, BOOK)
     return code, recap.read_record(data, BOOK)
 
@@ -110,6 +110,57 @@ def test_a_draft_with_a_sentence_that_is_not_full_is_rejected_and_never_posted(d
     assert job(data)[0] == 0
     assert fake.posts == [(f"channel:{THREAD}", POSTED)]
     assert 'sentence 1 ("Tamsin Rook, a ferry hand who…") is not a full sentence' in fake.written[1]
+
+
+THREE = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She won [ch 1 · 1].\n\n"
+         "She waits on the far bank [ch 2 · 1].\n\nAsk me about anyone else.")
+
+
+def verdict(*numbers: int, not_full=()) -> str:
+    return json.dumps({"unsupported": [{"n": n, "why": "the line does not say it"} for n in numbers],
+                       "not_full": list(not_full)})
+
+
+def test_a_sentence_the_last_check_rejects_is_cut_and_the_rest_is_posted(data, models):
+    fake = models([THREE] * 3, [verdict(2)] * 3)
+    code, record = job(data)
+    assert code == 0 and len(fake.judged) == 3
+    [(_, text)] = fake.posts
+    assert text == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge.\n\n"
+                    "She waits on the far bank.\n\nAsk me about anyone else.")
+    assert record["cut"] == ["She won [ch 1 · 1]."] and "She won" not in record["draft"]
+    assert record["state"] == "posted" and record["checks"][-1]["errors"]
+
+
+def test_a_paragraph_left_empty_by_the_cut_goes_too(data, models):
+    fake = models([THREE] * 3, [verdict(2, not_full=[3])] * 3)
+    assert job(data)[0] == 0
+    assert fake.posts[0][1] == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge.\n\n"
+                                "Ask me about anyone else.")
+
+
+@pytest.mark.parametrize("draft, rejects", [
+    (THREE, verdict(1)),
+    (THREE.replace("She won [ch 1 · 1].", "She won [ch 1 · 1]. She slept [ch 1 · 1]. She ate [ch 1 · 1]."), verdict(2, 3, 4)),
+    # The cut would take the only explanation of a book term with it.
+    (THREE.replace("She won", "She carries quillfeather — a thing from ch 1 —").replace("far bank", "far bank with quillfeather"),
+     verdict(2))])
+def test_a_draft_that_a_cut_cannot_save_still_gives_up(data, models, draft, rejects):
+    fake = models([draft] * 3, [rejects] * 3)
+    code, record = job(data)
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert record["state"] == "gave_up" and record["cut"] == []
+
+
+def test_errors_the_code_rules_found_never_lead_to_a_cut(data):
+    # The support model never ran on such a draft, so no sentence of it has passed.
+    material = recap.gather(data, BOOK, AT)
+    errors = recap.check(UNCITED, material).errors
+    assert errors and recap.cut_rejected(UNCITED, errors, material) is None
+    rejected_by_model = 'sentence 2 ("She won…") says more than [ch 1 · 1] does: x'
+    assert recap.cut_rejected(THREE, [rejected_by_model], material) is not None
+    assert recap.cut_rejected(THREE, [rejected_by_model, *errors], material) is None
+    assert recap.cut_rejected(THREE, [recap.SUPPORT_FAILED_LINE], material) is None
 
 
 def test_after_three_rejected_drafts_the_thread_gets_the_give_up_line_and_no_draft(data, models):

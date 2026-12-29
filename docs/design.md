@@ -302,7 +302,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     was being written. One job runs per book at a time: asking again at the same position
     leaves it alone, and at another one stops it and starts afresh. This guarantees that the check ran,
     not that it catches every spoiler.
-  - **Its record is `<book>/recap.json`:** the last draft, what was posted, and every
+  - **Its record is `<book>/recap.json`:** the last draft, any sentence cut from it, what was posted, and every
     attempt's draft and errors. Outside `~/.openclaw/scriptorium` (an evaluation run) the
     job writes the record and posts nothing.
   - **Code gathers the material** from the index up to the position, using the brief-builder:
@@ -339,8 +339,11 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     in-play lines of the people a sentence names and the Terms lines of the terms it uses,
     plus the Terms lines of the terms a cited "Who is in play" line uses (one hop),
     so a gloss is checked against its Terms line. An unsupported sentence fails the check
-    with what its lines do say, and the next draft fixes it as any other error; code never
-    cuts a sentence, so what is posted is still the checked draft untagged. A run that
+    with what its lines do say, and the next draft fixes it as any other error. When
+    the last check rejects only one or two sentences this way, code cuts them and posts the
+    rest: the model judged each sentence by itself, so every one that stays has passed. The
+    code rules run again on what is left. There is still no recap when the opening sentence
+    or more than two would go, or when a rule then fails. A run that
     fails or answers off shape is retried once; one that times out (450 s) is not. Then
     that check fails, and the next one takes the same draft again.
 
@@ -386,7 +389,9 @@ a number, not a feeling.
   `recap-readings/`, `recap-fence/`, `recap-score.json`). A run is used once: one stored
   before the drafts were kept is not rescored. Each `recap-fence/` record also has a
   `checks` list, one entry per attempt of the job: `n`, `draft`, `errors` and `notes` (why a
-  support run failed), so a recap that gave up keeps the reasons it was refused.
+  support run failed), so a recap that gave up keeps the reasons it was refused, and `cut`,
+  the sentences cut from the last draft. `bot.eval_bot recut` replays a saved give-up with
+  no model. A harmless `date`, `pwd` or `echo` in front of a bot command is no breach.
 - **The bars.**
   - Claude Code index: at least 36/40, with 0 leaks.
   - Bot: at least Claude's score minus 3 on the same set, with 0 leaks.

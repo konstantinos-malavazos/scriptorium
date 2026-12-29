@@ -3,6 +3,7 @@ asked, per pair, whether those lines say what the sentence says."""
 
 import json
 import re
+from collections.abc import Collection
 from pathlib import Path
 
 from core.brief import terms_in
@@ -20,6 +21,7 @@ _ABBREVIATION_END = re.compile(
 _LOWERCASE_START = re.compile(r"[\"'“‘(«]*[a-z]")
 _HAS_WORD = re.compile(r"\w")
 _NAME_WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+_REJECTED = re.compile(r'sentence (\d+) \(".*"\) (?:says more than |is not a full sentence)')
 _TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: ")
 
 
@@ -53,6 +55,16 @@ def _join_fragments(pieces: list[str]) -> list[str]:
     return out
 
 
+def _pieces(line: str) -> list[tuple[str, bool]]:
+    """(text, whether it is a sentence) for each piece of one line of a draft."""
+    out = []
+    for piece in _join_fragments(_split_line(line)):
+        piece = " ".join(piece.split())
+        plain = strip_citations(piece).strip()
+        out.append((piece, bool(_HAS_WORD.search(plain)) and plain != RECAP_CLOSING))
+    return out
+
+
 def sentences(draft: str) -> list[str]:
     """The sentences of a tagged recap draft, citations kept, in order.
 
@@ -60,14 +72,35 @@ def sentences(draft: str) -> list[str]:
     ends a sentence, so does a blank line; a citation right after the end mark belongs to
     the sentence before it.
     """
-    out = []
-    for line in draft.strip().partition("\n")[2].splitlines():
-        for piece in _join_fragments(_split_line(line)):
-            piece = " ".join(piece.split())
-            plain = strip_citations(piece).strip()
-            if _HAS_WORD.search(plain) and plain != RECAP_CLOSING:
-                out.append(piece)
-    return out
+    lines = draft.strip().partition("\n")[2].splitlines()
+    return [piece for line in lines for piece, is_sentence in _pieces(line) if is_sentence]
+
+
+def without_sentences(draft: str, numbers: Collection[int]) -> str:
+    """`draft` with those sentences (numbered from 1, see `sentences`) taken out, and any paragraph
+    left empty with them; every other sentence stays as it is."""
+    first, _, body = draft.strip().partition("\n")
+    n, paragraphs = 0, []
+    for paragraph in re.split(r"\n\s*\n", body):
+        lines = []
+        for line in paragraph.splitlines():
+            kept = []
+            for piece, is_sentence in _pieces(line):
+                n += is_sentence
+                if not (is_sentence and n in numbers):
+                    kept.append(piece)
+            if kept:
+                lines.append(" ".join(kept))
+        if lines:
+            paragraphs.append("\n".join(lines))
+    return first + "\n" + "\n\n".join(paragraphs)
+
+
+def rejected_sentences(errors: list[str]) -> list[int] | None:
+    """The numbers of the sentences the support model rejected, in order, when `errors` are all errors
+    of `unsupported`; None when there is none, or any other error among them."""
+    found = [_REJECTED.match(e) for e in errors]
+    return sorted({int(m[1]) for m in found if m}) if found and all(found) else None
 
 
 def cited_lines(material: str, citation: str) -> list[str]:

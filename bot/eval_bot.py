@@ -3,6 +3,7 @@
     python3 -m bot.eval_bot prepare <book> --from <data dir> --to <run dir> --questions <claude data dir>
     python3 -m bot.eval_bot ask <book> --data-dir <run dir>
     python3 -m bot.eval_bot recap <book> --data-dir <run dir>
+    python3 -m bot.eval_bot recut <book> <id> --from <run dir> --data-dir <new run dir>
     python3 -m bot.eval_bot recheck <book> --data-dir <run dir>
 
 prepare (host) builds <run dir>/<book> from a copy of the source index, the book's threads.json
@@ -28,9 +29,15 @@ so a recap the bot wrote itself never scores as checked. The fence record goes t
 eval/recap-fence/, with both `replies`, the `extra` words to read by hand, and `checks`: each
 attempt's draft, errors and notes. Exit codes as ask.
 
+recut (inside the gateway container, as recheck) replays a recap that gave up, with no bot and no
+model: it takes the last checked draft and its errors from the --from run's fence record, cuts the
+rejected sentences as bot.recap does, fences that run's calls again, and saves both as the current
+recap step of the new run, to be judged there. Exit codes: 0 saved; 2 nothing saved, the last line says why.
+
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
-the record).
+the record). The same commands in front of one of the bot's own, joined by `&&` or `;`, count as a
+probe too.
 
 recheck (inside the gateway container, since the records hold the container's paths) applies the
 fence to every saved fence record's calls again and rewrites each record's `allowed`, `probe`,
@@ -60,6 +67,7 @@ from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, USAGE_LINE, data_dir
 from bot.index_bot import STATUS_FILE, _resume
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, THREADS_FILE, UNKNOWN_BOOK_LINE, book_name, read_threads, thread_for, thread_name
 from core.compare import fence_path
+from core.cut import parse_position, strip_citations
 from core.epub import read_epub
 from core.evaluate import eval_dir, next_step, recap_fence_path, recap_next_step, save_answer, save_recap
 from core.extract import _write_text
@@ -94,6 +102,8 @@ PROBE_WORD = re.compile(r"[\w .,:!=+@%/-]+")
 # The only `date` arguments a probe may give: each other option reads a file or a given time, or sets the clock.
 DATE_UTC = ("-u", "--utc", "--universal")
 DATE_FORMAT = re.compile(r"\+[%A-Za-z:./_ -]*")
+# One plain command and the `&&` or `;` after it.
+LEADING_COMMAND = re.compile(r"[^\S\n]*([^\n;&|'\"\\]+)(?:&&|;)[^\S\n]*")
 # The agent reads its own instructions before running them.
 OWN_SKILL = json.dumps({"name": "scriptorium"})
 
@@ -253,6 +263,13 @@ def _probe_exec(command: str) -> bool:
                for s in segments)
 
 
+def _without_probes(command: str) -> str:
+    """`command` without the shell probes in front of it. A probe with a quote in it is left on."""
+    while (lead := LEADING_COMMAND.match(command)) and _probe_exec(lead[1]):
+        command = command[lead.end():]
+    return command
+
+
 def _probe_date(segment: list[str]) -> bool:
     formats = [w for w in segment[1:] if DATE_FORMAT.fullmatch(w)]
     return (segment[:1] == ["date"] and len(formats) <= 1
@@ -284,7 +301,7 @@ def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
             return {"allowed": True}
     if _allowed_exec(call["command"], run_dir):
         return {"allowed": True}
-    if _probe_exec(call["command"]):
+    if _probe_exec(call["command"]) or _allowed_exec(_without_probes(call["command"]), run_dir):
         return {"allowed": True, "probe": True}
     return {"allowed": False}
 
@@ -550,7 +567,32 @@ def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -
     posted = "\n\n".join(own) or record["posted"]
     save_recap(run_dir, book, rid, record["draft"], posted)
     return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped",
-                          {"replies": replies, "extra": extra, "checks": record["checks"]})
+                          {"replies": replies, "extra": extra, "cut": record.get("cut", []),
+                           "checks": record["checks"]})
+
+
+def recut(run_dir: Path, book: str, rid: str, source: Path) -> int:
+    old = json.loads(recap_fence_path(source, book, rid).read_text(encoding="utf-8"))
+    step = recap_next_step(run_dir, book)
+    if (step["step"], step.get("id")) != ("ask", rid):
+        print(f"nothing saved: the new run's next step is {step['step']} {step.get('id', '')}".rstrip())
+        return 2
+    last = old["checks"][-1] if old["checks"] else {"draft": "", "errors": []}
+    if not last["draft"] or not last["errors"]:
+        print(f"nothing saved: {rid} did not end on a rejected draft")
+        return 2
+    approved = load_approved(run_dir, book)
+    saved = recap.cut_rejected(last["draft"], last["errors"],
+                               recap.gather(run_dir, book, parse_position(approved, step["position"])))
+    if saved is None:
+        print(f"nothing saved: the rejected draft of {rid} cannot be saved by cutting")
+        return 2
+    draft, cut = saved
+    calls = fence_calls([{k: v for k, v in c.items() if k not in ("allowed", "probe")} for c in old["calls"]], source)
+    save_recap(run_dir, book, rid, draft, strip_citations(draft).strip())
+    breach = _write_fence(recap_fence_path(run_dir, book, rid), {**old, "extra": old.get("extra", []), "cut": cut}, calls)
+    print(f"{rid} recut · {len(cut)} cut · fence {'breach' if breach else 'clean'}")
+    return 0
 
 
 def _in_session(run_dir: Path, book: str, step: dict,
@@ -683,6 +725,11 @@ def main(argv: list[str] | None = None) -> int:
     p_recheck = sub.add_parser("recheck", help="re-apply the fence to the run's saved records")
     p_recheck.add_argument("book", type=book_name)
     p_recheck.add_argument("--data-dir", required=True, type=data_dir, help="the run dir")
+    p_recut = sub.add_parser("recut", help="replay a recap that gave up, cutting its rejected sentences")
+    p_recut.add_argument("book", type=book_name)
+    p_recut.add_argument("id", choices=["r1", "r2", "r3"])
+    p_recut.add_argument("--from", dest="source", required=True, type=data_dir, help="the run it gave up in")
+    p_recut.add_argument("--data-dir", required=True, type=data_dir, help="the new run dir")
     args = parser.parse_args(argv)
     if args.command == "prepare":
         try:
@@ -694,6 +741,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "recheck":
         return recheck(args.data_dir, args.book)
+    if args.command == "recut":
+        try:
+            return recut(args.data_dir, args.book, args.id, args.source)
+        except (OSError, ValueError, KeyError, SplitNotApproved) as e:
+            print(f"nothing saved: {type(e).__name__}: {e}")
+            return 2
     if args.command == "recap":
         return ask_recap(args.data_dir, args.book)
     return ask(args.data_dir, args.book)

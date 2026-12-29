@@ -5,11 +5,13 @@
 `bot.discuss recap` calls `start`, which launches this module and returns a line for the agent to
 relay; the agent never sees the material, a draft or the recap. The job drafts with one model run,
 checks the draft with code and a second model run, and hands the errors to the next draft, at most
-MAX_CHECKS times. It posts the checked text, or one line saying there is no recap. Outside the live
+MAX_CHECKS times. When all the last check rejects is a sentence or two, those are cut (`cut_rejected`).
+It posts the checked text, or one line saying there is no recap. Outside the live
 data folder (an evaluation run) it posts nothing and only writes the record.
 
 The record is <book>/recap.json: `state` (writing, posted, gave_up, moved or failed), `position`,
-`draft` (the last tagged draft), `posted` (what the thread got) and `checks`, one entry per attempt.
+`draft` (the last tagged draft, without any cut sentence), `cut` (the sentences cut from it), `posted`
+(what the thread got) and `checks`, one entry per attempt.
 """
 import argparse
 import fcntl
@@ -31,7 +33,8 @@ from core.cut import FALLBACK, check_answer, position_line, strip_citations
 from core.extract import _write_text, read_outputs
 from core.reader import saved_position
 from core.split import load_approved
-from core.support import SUPPORT_INSTRUCTIONS, pair_sentences, support_message, unsupported
+from core.support import (SUPPORT_INSTRUCTIONS, pair_sentences, rejected_sentences, support_message, unsupported,
+                          without_sentences)
 
 STARTED_LINE = "Writing your recap. I'll post it here in a few minutes, once it passes the spoiler check."
 ALREADY_LINE = "I'm already writing your recap. I'll post it here once it passes the spoiler check."
@@ -48,6 +51,7 @@ RECORD_FILE = "recap.json"
 LOCK_FILE = "recap.lock"
 LOG_FILE = "recap.log"
 MAX_CHECKS = 3
+MAX_CUT = 2
 STOP_WAIT_S = 20
 # The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
 MODEL = "deepseek/deepseek-v4-flash"
@@ -163,8 +167,8 @@ def _support_errors(pairs: list[dict], reasons: list[str]) -> list[str] | None:
 
 # ---- the check ----
 
-def check(draft: str, material: Material) -> Checked:
-    """Check a tagged draft against the material it was written from."""
+def _rules(draft: str, material: Material) -> tuple[str, list[str], list[dict]]:
+    """(the draft without its citations, the errors of every rule code can check, the sentence pairs)."""
     errors = check_answer(draft, material.approved, material.position) + hedges(draft)
     posted = strip_citations(draft).strip()
     if "[" in posted or "]" in posted:
@@ -183,6 +187,12 @@ def check(draft: str, material: Material) -> Checked:
     errors += unpaired
     if not errors and not pairs:
         errors.append("the recap has no sentence to check")
+    return posted, errors, pairs
+
+
+def check(draft: str, material: Material) -> Checked:
+    """Check a tagged draft against the material it was written from."""
+    posted, errors, pairs = _rules(draft, material)
     if errors:
         return Checked(posted, errors)
     # The model runs only on a draft every mechanical check passed; a failed or unreadable run is retried
@@ -197,6 +207,26 @@ def check(draft: str, material: Material) -> Checked:
     if found is None:
         return Checked(posted, [SUPPORT_FAILED_LINE], notes, support_failed=True)
     return Checked(posted, found, notes)
+
+
+def cut_rejected(draft: str, errors: list[str], material: Material) -> tuple[str, list[str]] | None:
+    """(the draft without the sentences `errors` reject, those sentences), or None when it cannot be saved.
+
+    `errors` must be what `check` gave for `draft`. Only the support model's errors allow a cut: it judges
+    each sentence by itself and ran on all of them, so every sentence that stays has passed. None when any
+    other error is there, the opening sentence or more than MAX_CUT sentences would go, or what is left
+    breaks a rule (a term whose explanation went with the cut) or no longer reads as the same sentences."""
+    numbers = rejected_sentences(errors)
+    if numbers is None or 1 in numbers or len(numbers) > MAX_CUT:
+        return None
+    before = {p["n"]: p["sentence"] for p in _rules(draft, material)[2]}
+    if not set(numbers) <= set(before):
+        return None
+    kept = without_sentences(draft, numbers)
+    _, broken, pairs = _rules(kept, material)
+    if broken or [p["sentence"] for p in pairs] != [s for n, s in before.items() if n not in numbers]:
+        return None
+    return kept, [before[n] for n in numbers]
 
 
 # ---- the job ----
@@ -234,6 +264,9 @@ def write_recap(material: Material, record: dict) -> str | None:
         recheck = checked.support_failed
         if not recheck:
             errors = checked.errors
+            if n == MAX_CHECKS and (saved := cut_rejected(draft, errors, material)) is not None:
+                record["draft"], record["cut"] = saved
+                return strip_citations(record["draft"]).strip()
     return None
 
 
@@ -316,7 +349,8 @@ def start(data_dir: Path, book: str, upto: Position) -> str:
                     raise TimeoutError(f"the running recap job for {book} did not stop") from None
                 time.sleep(0.05)
         lock.truncate(0)
-        _save(data_dir, book, {"state": "writing", "position": position, "draft": "", "posted": "", "checks": []})
+        _save(data_dir, book, {"state": "writing", "position": position, "draft": "", "cut": [],
+                               "posted": "", "checks": []})
         with open(data_dir / book / LOG_FILE, "a", encoding="utf-8") as log:
             job = subprocess.Popen([sys.executable, "-m", "bot.recap", book, "--data-dir", str(data_dir.resolve())],
                                    cwd=CLONE_ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
