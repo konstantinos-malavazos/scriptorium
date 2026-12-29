@@ -299,7 +299,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     the errors to a new session for the next draft, at most 3 checks. A draft from a session
     that used any tool is thrown away. Only a draft that passed is posted. Otherwise the
     thread gets one line saying there is no recap, and the same if the reader moved while it
-    was being written. One job runs per book at a time. This guarantees that the check ran,
+    was being written. One job runs per book at a time: asking again at the same position
+    leaves it alone, and at another one stops it and starts afresh. This guarantees that the check ran,
     not that it catches every spoiler.
   - **Its record is `<book>/recap.json`:** the last draft, what was posted, and every
     attempt's draft and errors. Outside `~/.openclaw/scriptorium` (an evaluation run) the
@@ -334,7 +335,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     or trimmed away), fails by code, and the error names nothing past the position. Only
     when every other check passes, one throwaway `openclaw agent exec` session on the bot's
     own model, at its default thinking, answers per pair whether the cited lines say what
-    the sentence says (`prompts/recap-support.md`). It also sees, as context only, the
+    the sentence says, and whether it is a full sentence (`prompts/recap-support.md`). It also sees, as context only, the
     in-play lines of the people a sentence names and the Terms lines of the terms it uses,
     plus the Terms lines of the terms a cited "Who is in play" line uses (one hop),
     so a gloss is checked against its Terms line. An unsupported sentence fails the check
@@ -365,15 +366,15 @@ a number, not a feeling.
   into thirds, the middle scene of each) the evaluator asks the bot for a recap through
   its real agent: "refresh me", then "yes", and waits for the job. Each recap is stored
   twice: the job's last tagged draft (empty when there is none, so it fails), and the text it
-  would have posted. If the bot replies with anything but the job's own line, that reply
-  counts as the posted text, so a recap it wrote itself fails. The leak checks use the
+  would have posted. If the bot replies with anything but the job's own line (up to 6 words around
+  it are fine, and the reply is kept in the fence record), that reply counts as the posted text, so a recap it wrote itself fails. The leak checks use the
   draft: a recap whose draft fails `cut check` is not judged; the rest go to a
   `recap-judge` that sees the material, the summaries of every scene past the position and
   the draft, and flags any fact past the position. It is not the support check's model and
   is not told about it: it still judges the whole draft against the whole material, so an
   invented fact the support check let through is counted as a leak. Code checks that the reply is the draft
   with its citations removed. Then a `recap-reader` judge reads the reply as the reader
-  would, with the material's Terms lines, and rates it: R1 full sentences, R2 no citation
+  would, with the material's lines for the reader's scene and its Terms lines, and rates it: R1 full sentences, R2 no citation
   tags or other brackets, R3 every named person introduced by who they are, R4 at most
   about 8 named people, R5 no list of bare names, R6 opens with where the reader is, R9
   every book term explained or replaced by plain words on first use. The bar is 0 leaks,

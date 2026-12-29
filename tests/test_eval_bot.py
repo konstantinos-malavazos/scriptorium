@@ -812,7 +812,7 @@ def test_recap_says_refresh_me_then_yes_and_saves_what_the_job_drafted_and_would
     assert (fake.positions[0].order, fake.positions[0].scene) == (1, 2)
     assert saved_recap(run_dir) == (RECAP, POSTED)
     record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
-    assert list(record) == ["id", "session", "checks", "breach", "calls", "probes"]
+    assert list(record) == ["id", "session", "reply", "checks", "breach", "calls", "probes"]
     assert record["id"] == "r1" and record["breach"] is False and record["checks"] == CHECKS
     assert not fence_path(run_dir, BOOK, "r1").exists() and saved_answers(run_dir) == []
     assert len(fake.sessions_deleted()) == 1 and len(fake.forgotten()) == 1
@@ -823,6 +823,16 @@ def test_a_recap_the_bot_wrote_itself_is_saved_as_the_posted_text(bot, job, run_
     job(bot(reply=own, commands=recap_commands(run_dir)))
     assert recap(run_dir, capsys)[0] == 0
     assert saved_recap(run_dir) == (RECAP, own)
+
+
+def test_a_reply_with_a_few_words_around_the_jobs_line_still_scores_the_job(bot, job, run_dir, capsys):
+    reply = "Starting it now.\n\n" + recap_job.STARTED_LINE.replace("'", "’")
+    job(bot(reply=reply, commands=[*recap_commands(run_dir), "echo hello && pwd"]))
+    code, out = recap(run_dir, capsys)
+    assert code == 0 and out.strip().endswith("fence clean")
+    assert saved_recap(run_dir) == (RECAP, POSTED)
+    record = json.loads(recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8"))
+    assert record["reply"] == reply and record["breach"] is False and record["probes"] == 2
 
 
 def test_a_bot_that_starts_no_job_scores_an_empty_draft(bot, run_dir, capsys, monkeypatch):

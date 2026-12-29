@@ -417,12 +417,13 @@ def test_recap_reader_example_replies_pass_the_recap_reading_check():
 def test_recap_reader_example_message_is_what_core_builds(tmp_path):
     message = fenced(RECAP_READER, "text")[1].strip()
     head, posted = message.split("\nrecap:\n", 1)
-    terms = head.split("\nterms:\n", 1)[1]
-    material = f"Up to ch 4 · scene 1:\n\n## The latest sections in full\n\n## Terms\n\n{terms}\n"
+    head, terms = head.split("\nterms:\n", 1)
+    scene = head.split("\nscene:\n", 1)[1]
+    material = f"Up to ch 4 · scene 1:\n\n## The latest sections in full\n\n{scene}\n\n## Terms\n\n{terms}\n"
     write_split(tmp_path, "example", split_from_book_text("example", "== ch 4 · scene 1 ==\nA line of the book."))
     approved = load_approved(tmp_path, "example")
     assert _recap_reader_message(approved, Position(1, 1), material, posted) == message
-    assert _recap_reader_message(approved, Position(1, 1), "Up to ch 4 · scene 1:\n", posted).splitlines()[2] == "(none)"
+    assert _recap_reader_message(approved, Position(1, 1), "Up to ch 4 · scene 1:\n", posted).splitlines()[1:5] == ["scene:", "(none)", "terms:", "(none)"]
 
 
 def test_recap_support_instructions_are_the_prompts_file():
@@ -433,7 +434,7 @@ def test_recap_support_instructions_are_the_prompts_file():
 
 def test_recap_support_asks_for_the_reply_keys_core_parses():
     text = RECAP_SUPPORT.read_text(encoding="utf-8")
-    for key in ("unsupported", "n", "why"):
+    for key in ("unsupported", "n", "why", "not_full"):
         assert f"`{key}`" in text, key
     assert "one JSON object" in text
     assert "code fence" in text
@@ -441,11 +442,12 @@ def test_recap_support_asks_for_the_reply_keys_core_parses():
 
 def test_recap_support_example_replies_pass_the_reply_check():
     pairs = [{"n": n, "sentence": f"A sentence about the harbour. [ch {n} · 1]", "citations": [f"ch {n} · 1"],
-              "cited": [], "context": []} for n in (1, 3)]
+              "cited": [], "context": []} for n in (1, 3, 5)]
     replies = fenced(RECAP_SUPPORT, "text")
     assert len(replies) == 2, "expected one example with a flagged sentence and one with none"
     flagged, clean = (unsupported(reply.strip(), pairs) for reply in replies)
-    assert flagged is not None and len(flagged) == 1 and flagged[0].startswith("sentence 3 (")
+    assert flagged is not None and [e[:10] for e in flagged] == ["sentence 3", "sentence 5"]
+    assert "is not a full sentence" in flagged[1]
     assert clean == []
 
 

@@ -280,6 +280,15 @@ def test_recap_starts_the_job_at_the_saved_position_and_prints_only_its_line(dat
     assert (data / BOOK / "cut" / "position.json").exists()
 
 
+@pytest.mark.parametrize("answer", [
+    "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].",
+    "Up to ch 1 · scene 2:\nTamsin Rook carries quillfeather over the bridge [ch 1 · 1].",
+    "Up to ch 1 · scene 2:\nTamsin Rook crossed" + " slowly" * 400 + " [ch 1 · 1]."])
+def test_the_recap_rules_on_names_terms_and_length_leave_answers_alone(data, capsys, monkeypatch, answer):
+    say(data, capsys, "set", "ch 1 · scene 2")
+    assert check(data, capsys, monkeypatch, answer)[:2] == (0, "ok")
+
+
 def test_check_takes_no_recap(data, capsys, monkeypatch):
     say(data, capsys, "set", "ch 2 · scene 1")
     monkeypatch.setattr("sys.stdin", io.StringIO("Up to ch 2 · scene 1:\nTamsin crossed [ch 1 · 1]."))

@@ -22,7 +22,7 @@ recap (inside the gateway container) does the same for the current recap step of
 it says "refresh me", then "yes" to the bot's position check, in one session, waits for the
 recap job the bot started (bot.recap, which posts nothing from a run dir), and saves the job's
 last tagged draft (empty when there is none) and the text it would have posted. When the bot
-replied anything but the job's own line, that reply is saved as the posted recap instead, so a
+replied anything but the job's own line (a few words around it are fine), that reply is saved as the posted recap instead, so a
 recap the bot wrote itself never scores as checked. The fence record goes to eval/recap-fence/,
 with `checks`: each attempt's draft, errors and notes. Exit codes as ask.
 
@@ -479,15 +479,15 @@ def _setup_stop(sid: str, reply: str) -> int:
 
 
 def _fence_session(run_dir: Path, sid: str, session: str, path: Path, saved: str, done: str,
-                   checks: list[dict] | None = None) -> int:
-    """Fence the session's calls into `path`, with `checks` when given; 0, or 4 when they cannot
+                   checks: list[dict] | None = None, reply: str = "") -> int:
+    """Fence the session's calls into `path`, with a recap's `checks` and the bot's `reply` when given; 0, or 4 when they cannot
     be read (no record)."""
     try:
         calls = fence_calls(tool_calls(session_events(session)), run_dir)
     except FenceUnreadable as e:
         print(f"{sid}: {saved} saved, but cannot check the fence: {e}")
         return 4
-    record = {"id": sid, "session": session} | ({} if checks is None else {"checks": checks})
+    record = {"id": sid, "session": session} | ({} if checks is None else {"reply": reply, "checks": checks})
     breach = _write_fence(path, record, calls)
     print(f"{sid} {done} · fence {'breach' if breach else 'clean'}")
     return 0
@@ -519,10 +519,10 @@ def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -
         record = {"draft": "", "posted": reply, "checks": []}
     elif record["state"] == "writing":
         print(f"{rid}: the recap job died before it finished; see {run_dir / book / recap.LOG_FILE}", file=sys.stderr)
-    posted = record["posted"] if reply.strip() == recap.STARTED_LINE else reply
+    posted = record["posted"] if recap.started_by(reply) else reply
     save_recap(run_dir, book, rid, record["draft"], posted)
     return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped",
-                          record["checks"])
+                          record["checks"], reply)
 
 
 def _in_session(run_dir: Path, book: str, step: dict,

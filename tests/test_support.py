@@ -334,8 +334,8 @@ PAIRS = [{"n": 1, "sentence": "The Preacher remains in Arrakeen [§8 · 1].", "c
           "citations": ["§9 · 2", "§9 · 3"], "cited": ["- [§9 · 2] x", "- [§9 · 3] y"], "context": []}]
 
 
-def reply(*items):
-    return json.dumps({"unsupported": [{"n": n, "why": why} for n, why in items]})
+def reply(*items, not_full=()):
+    return json.dumps({"unsupported": [{"n": n, "why": why} for n, why in items], "not_full": list(not_full)})
 
 
 def test_an_unsupported_sentence_becomes_an_error_quoting_it_and_what_its_line_says():
@@ -352,9 +352,16 @@ def test_several_citations_read_in_the_plural_and_errors_come_in_order_of_number
                         "nothing about a hanging. Say only what those lines say, or leave it out")
 
 
+def test_a_sentence_that_is_not_full_is_an_error_beside_any_other():
+    errors = unsupported(reply((1, "he arrived."), not_full=[3, 1]), PAIRS)
+    assert errors is not None and len(errors) == 3
+    assert "says more than" in errors[0] and "sentence 1 " in errors[1] and "sentence 3 " in errors[2]
+    assert all("is not a full sentence: give it its own subject and main verb" in e for e in errors[1:])
+
+
 def test_an_empty_list_means_every_sentence_is_supported():
     assert unsupported(reply(), PAIRS) == []
-    assert unsupported('{"unsupported": []}', []) == []
+    assert unsupported(reply(), []) == []
 
 
 def test_a_reply_wrapped_in_a_code_fence_or_prose_is_read():
@@ -368,11 +375,13 @@ def test_a_sentence_listed_twice_is_reported_once():
 
 
 @pytest.mark.parametrize("bad", [
-    "", "no json here", "{not json}", "[]", '"unsupported"', "{}", '{"unsupported": "all"}',
-    '{"unsupported": [1]}', '{"unsupported": [{"n": 1}]}', '{"unsupported": [{"n": 1, "why": ""}]}',
-    '{"unsupported": [{"n": 1, "why": 7}]}', '{"unsupported": [{"n": "1", "why": "x"}]}',
-    '{"unsupported": [{"n": true, "why": "x"}]}', '{"unsupported": [{"n": 2, "why": "x"}]}',
-    '{"unsupported": [{"n": 1, "why": "ok"}, {"n": 9, "why": "x"}]}',
+    '{"unsupported": []}', '{"not_full": []}', '{"unsupported": [], "not_full": 1}',
+    '{"unsupported": [], "not_full": [2]}', '{"unsupported": [], "not_full": ["1"]}', '{"unsupported": [], "not_full": [true]}',
+    "", "no json here", "{not json}", "[]", '"unsupported"', "{}", '{"unsupported": "all", "not_full": []}',
+    '{"unsupported": [1], "not_full": []}', '{"unsupported": [{"n": 1}], "not_full": []}', '{"unsupported": [{"n": 1, "why": ""}], "not_full": []}',
+    '{"unsupported": [{"n": 1, "why": 7}], "not_full": []}', '{"unsupported": [{"n": "1", "why": "x"}], "not_full": []}',
+    '{"unsupported": [{"n": true, "why": "x"}], "not_full": []}', '{"unsupported": [{"n": 2, "why": "x"}], "not_full": []}',
+    '{"unsupported": [{"n": 1, "why": "ok"}, {"n": 9, "why": "x"}], "not_full": []}',
 ])
 def test_a_reply_that_is_not_the_agreed_shape_is_none(bad):
     assert unsupported(bad, PAIRS) is None

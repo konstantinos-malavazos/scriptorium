@@ -15,9 +15,11 @@ import argparse
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +48,8 @@ RECORD_FILE = "recap.json"
 LOCK_FILE = "recap.lock"
 LOG_FILE = "recap.log"
 MAX_CHECKS = 3
+STOP_WAIT_S = 20
+RELAY_EXTRA_WORDS = 6
 # The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
 MODEL = "deepseek/deepseek-v4-flash"
 WRITER_TIMEOUT_S = 900
@@ -278,21 +282,59 @@ def run(data_dir: Path, book: str) -> int:
     return 0 if record["state"] == "posted" else 1
 
 
+def _stop_job(path: Path) -> bool:
+    """Ask the job whose pid the lock file holds to stop; False when it holds no running recap job."""
+    try:
+        pid = int(path.read_text(encoding="utf-8"))
+        # The pid could by now be another process: only a recap job is ever signalled.
+        if b"bot.recap" not in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+            return False
+        os.killpg(pid, signal.SIGTERM)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def start(data_dir: Path, book: str, upto: Position) -> str:
-    """Launch the job for a recap at `upto`, unless one is running; returns the line to relay."""
+    """Launch the job for a recap at `upto`; returns the line to relay. A job already running for `upto`
+    is left alone; one for another position is stopped and replaced."""
+    path = data_dir / book / LOCK_FILE
+    position = {"order": upto.order, "scene": upto.scene}
     # The job inherits this open file, so the lock lasts until the job ends, however it ends.
-    with open(data_dir / book / LOCK_FILE, "a", encoding="utf-8") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return ALREADY_LINE
-        _save(data_dir, book, {"state": "writing", "position": {"order": upto.order, "scene": upto.scene},
-                               "draft": "", "posted": "", "checks": []})
+    with open(path, "a", encoding="utf-8") as lock:
+        deadline, stopped = time.monotonic() + STOP_WAIT_S, False
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                running = read_record(data_dir, book) or {}
+                if running.get("state") == "writing" and not stopped:
+                    if running.get("position") == position:
+                        return ALREADY_LINE
+                    stopped = _stop_job(path)
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"the running recap job for {book} did not stop") from None
+                time.sleep(0.05)
+        lock.truncate(0)
+        _save(data_dir, book, {"state": "writing", "position": position, "draft": "", "posted": "", "checks": []})
         with open(data_dir / book / LOG_FILE, "a", encoding="utf-8") as log:
-            subprocess.Popen([sys.executable, "-m", "bot.recap", book, "--data-dir", str(data_dir.resolve())],
-                             cwd=CLONE_ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                             start_new_session=True, pass_fds=(lock.fileno(),))
+            job = subprocess.Popen([sys.executable, "-m", "bot.recap", book, "--data-dir", str(data_dir.resolve())],
+                                   cwd=CLONE_ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True, pass_fds=(lock.fileno(),))
+        lock.write(str(job.pid))
     return STARTED_LINE
+
+
+def started_by(reply: str) -> bool:
+    """True when the agent's reply only relays that a recap is being written: STARTED_LINE or ALREADY_LINE,
+    with at most a few words of its own around it. Anything longer could be a recap it wrote itself."""
+    flat = " ".join(reply.replace("’", "'").split())
+    line = next((x for x in (STARTED_LINE, ALREADY_LINE) if x in flat), None)
+    if line is None:
+        return False
+    rest = flat.replace(line, " ")
+    return len(rest.split()) <= RELAY_EXTRA_WORDS and "[" not in rest
 
 
 def wait(data_dir: Path, book: str) -> dict | None:
@@ -309,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("book", type=book_name)
     parser.add_argument("--data-dir", required=True, type=lambda p: Path(p).expanduser())
     args = parser.parse_args(argv)
+    # Stopped by a newer request: unwind, so a model run is killed and its message file removed, and post nothing.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     return run(args.data_dir, args.book)
 
 

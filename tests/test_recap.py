@@ -22,8 +22,9 @@ DRAFT = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge 
 POSTED = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge. She waits on the far bank."
           "\n\nAsk me about anyone else.")
 UNCITED = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. She waits there."
-SUPPORTED = '{"unsupported": []}'
-UNSUPPORTED = '{"unsupported": [{"n": 2, "why": "the line has her sleep there, not wait"}]}'
+SUPPORTED = '{"unsupported": [], "not_full": []}'
+NOT_FULL = '{"unsupported": [], "not_full": [1]}'
+UNSUPPORTED = '{"unsupported": [{"n": 2, "why": "the line has her sleep there, not wait"}], "not_full": []}'
 DEADLINE = openclaw.OpenClawError("exit 1: Command reached its deadline")
 BROKEN = openclaw.OpenClawError("exit 1: stub")
 LATER = ("Ilse", "Marrow", "thornwick", "rope", "docks", "ch 3")
@@ -101,6 +102,14 @@ def test_a_rejected_draft_goes_back_with_its_errors_and_only_the_passing_one_is_
     assert UNCITED in second and 'sentence 2 ("She waits there' in second and "no citation" in second
     assert DRAFT in third and "the line has her sleep there, not wait" in third and UNCITED not in third
     assert [len(c["errors"]) for c in record["checks"]] == [1, 1, 0]
+
+
+def test_a_draft_with_a_sentence_that_is_not_full_is_rejected_and_never_posted(data, models):
+    fragment = DRAFT.replace("a ferry hand, crossed", "a ferry hand who crossed")
+    fake = models([fragment, DRAFT], [NOT_FULL, SUPPORTED])
+    assert job(data)[0] == 0
+    assert fake.posts == [(f"channel:{THREAD}", POSTED)]
+    assert 'sentence 1 ("Tamsin Rook, a ferry hand who…") is not a full sentence' in fake.written[1]
 
 
 def test_after_three_rejected_drafts_the_thread_gets_the_give_up_line_and_no_draft(data, models):
@@ -307,6 +316,53 @@ def test_start_runs_the_job_detached_and_refuses_a_second_until_it_ends(data, tm
     assert "failed after 3 checks" in (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")
     assert recap.start(data, BOOK, AT) == recap.STARTED_LINE
     recap.wait(data, BOOK)
+
+
+def test_asking_at_another_position_stops_the_running_job_and_starts_a_new_one(data, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub, calls = bin_dir / "openclaw", tmp_path / "calls"
+    stub.write_text(f'#!/bin/sh\necho "$1 $2 $7" >> {calls}\nexec sleep 30\n', encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    assert recap.start(data, BOOK, AT) == recap.STARTED_LINE
+    until = time.monotonic() + 10
+    while not calls.exists() and time.monotonic() < until:
+        time.sleep(0.02)
+    old = list(scratch.iterdir())
+    assert len(old) == 1
+    move_to(data, BOOK, Position(1, 1))
+    stub.write_text(f'#!/bin/sh\necho "$1 $2" >> {calls}\nexit 1\n', encoding="utf-8")
+    assert recap.start(data, BOOK, Position(1, 1)) == recap.STARTED_LINE
+    record = recap.wait(data, BOOK)
+    assert (record["position"], record["state"]) == ({"order": 1, "scene": 1}, "failed")
+    # The old job left no message file behind and told the thread nothing: only the new one posted its line.
+    assert not old[0].exists()
+    log = (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")
+    assert log.count("after 3 checks") == 1 and "Traceback" not in log
+
+
+def test_a_pid_that_is_no_recap_job_is_never_signalled(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("signalled"))
+    for text in ("", "not a pid", str(os.getpid())):
+        (tmp_path / "lock").write_text(text, encoding="utf-8")
+        assert recap._stop_job(tmp_path / "lock") is False
+
+
+@pytest.mark.parametrize("reply", [recap.STARTED_LINE, recap.ALREADY_LINE, recap.STARTED_LINE.replace("'", "’"),
+                                   "Starting it now.\n\n" + recap.STARTED_LINE, recap.STARTED_LINE + "\n"])
+def test_a_reply_that_relays_the_jobs_line_counts_as_relayed(reply):
+    assert recap.started_by(reply)
+
+
+@pytest.mark.parametrize("reply", ["", "Ready.", POSTED, DRAFT, recap.STARTED_LINE + "\n\n" + POSTED,
+                                   "Tamsin crossed the bridge and now waits there. " + recap.STARTED_LINE,
+                                   "She waits [ch 2 · 1]. " + recap.STARTED_LINE])
+def test_a_reply_with_a_recap_of_its_own_never_counts_as_relayed(reply):
+    assert not recap.started_by(reply)
 
 
 def test_waiting_for_a_book_with_no_recap_returns_none(data):

@@ -12,7 +12,9 @@ files, search nothing.
 
 - Line 1 is exactly the first line of the material, e.g. `Up to ch 6 · scene 3:`.
 - Then 300 to 350 words, never over 400, in full sentences and short paragraphs. Never notes or
-  fragments: every sentence has its own subject and verb.
+  fragments: every sentence has its own subject and main verb, and the check refuses one that
+  has not. "Anna, a keeper who climbed the tower." is no sentence; "Anna, a keeper, climbed the
+  tower." is.
 - Open with one or two sentences that tell the reader outright that this is where they are now,
   such as "You are at the point where …", and say what happens in the scene they reached.
 - Then two or three full sentences on the earlier story, from "The whole story, one line per

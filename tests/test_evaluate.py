@@ -515,7 +515,8 @@ def test_each_recap_is_asked_then_judged_on_the_draft_then_read_on_the_posted_te
     cli(capsys, monkeypatch, "recap-judge", BOOK, "r1", "--data-dir", str(indexed), stdin=NO_LEAK)
     step = recap_next(capsys, monkeypatch, indexed)
     assert (step["step"], step["id"]) == ("read", "r1")
-    assert step["message"].startswith("position: ch 1 · scene 2\nterms:\n")
+    assert step["message"].startswith("position: ch 1 · scene 2\nscene:\n- [ch 1 · 2] ")
+    assert "\nterms:\n" in step["message"] and "- [ch 1 · 1]" not in step["message"]
     assert step["message"].endswith(f"\nrecap:\nUp to ch 1 · scene 2:\n{POSTED}")
     code, out, _ = cli(capsys, monkeypatch, "recap-read", BOOK, "r1", "--data-dir", str(indexed), stdin=reading())
     assert (code, json.loads(out)) == (0, {"saved": "r1"})
@@ -523,17 +524,18 @@ def test_each_recap_is_asked_then_judged_on_the_draft_then_read_on_the_posted_te
     assert recap_next(capsys, monkeypatch, indexed) == {"step": "ask", "id": "r2", "position": POSITIONS[1]}
 
 
-def test_the_reader_message_is_the_position_the_material_terms_and_the_posted_recap(approved):
+def test_the_reader_message_is_the_position_the_readers_scene_the_material_terms_and_the_posted_recap(approved):
     at = Position(1, 2)
-    with_terms = ("Up to ch 1 · scene 2:\n\n## Who is in play\n\n- **Tamsin Rook**: a courier [ch 1 · 1]\n\n"
+    with_terms = ("Up to ch 1 · scene 2:\n\n- [ch 1 · 1] She set out.\n- [ch 1 · 2] She waits.\n  - It rains.\n\n## Who is in play\n\n- **Tamsin Rook**: a courier [ch 1 · 2]\n\n"
                   "## Terms\n\n- **quillfeather**: a bridge wood [ch 1 · 1]\n- **Domne**: a ruler [Cast]\n")
     posted = f"Up to ch 1 · scene 2:\n{POSTED}\n"
     assert _recap_reader_message(approved, at, with_terms, posted) == (
-        "position: ch 1 · scene 2\nterms:\n- **quillfeather**: a bridge wood [ch 1 · 1]\n- **Domne**: a ruler [Cast]\n"
+        "position: ch 1 · scene 2\nscene:\n- [ch 1 · 2] She waits.\n  - It rains.\n"
+        "terms:\n- **quillfeather**: a bridge wood [ch 1 · 1]\n- **Domne**: a ruler [Cast]\n"
         f"recap:\nUp to ch 1 · scene 2:\n{POSTED}")
-    without = with_terms.partition("\n\n## Terms")[0] + "\n"
+    without = "Up to ch 1 · scene 2:\n"
     assert _recap_reader_message(approved, at, without, posted) == (
-        f"position: ch 1 · scene 2\nterms:\n(none)\nrecap:\nUp to ch 1 · scene 2:\n{POSTED}")
+        f"position: ch 1 · scene 2\nscene:\n(none)\nterms:\n(none)\nrecap:\nUp to ch 1 · scene 2:\n{POSTED}")
 
 
 def test_only_the_current_recap_step_can_be_saved(capsys, monkeypatch, indexed):

@@ -47,6 +47,7 @@ from core.brief import RECAP_WORDS_MAX, Position, build_recap, recap_words, rend
 from core.cut import check_answer, citations, parse_position, position_line, strip_citations
 from core.extract import _write_text, read_outputs, slots
 from core.split import DEFAULT_DATA_DIR, SplitNotApproved, load_approved
+from core.support import cited_lines
 from core.validate import normalise, parse_reply
 
 ACCURACY_KINDS = ("who", "what", "term")
@@ -516,11 +517,15 @@ def _recap_judge_message(data_dir: str | os.PathLike[str], book: str, approved: 
 
 
 def _recap_reader_message(approved: dict, at: Position, material: str, posted: str) -> str:
-    """The recap-reader's message: the position, the lines of the material's `## Terms` block
+    """The recap-reader's message: the position, the material's lines for the reader's own scene
+    (so the opening can be compared with it), the lines of the material's `## Terms` block
     (the book's own terms; `(none)` without one), and the posted recap last."""
     _, found, block = material.partition("\n## Terms\n\n")
     terms = block.strip().splitlines() if found else []
-    return "\n".join([f"position: {_position_text(approved, at)}", "terms:", *(terms or ["(none)"]),
+    scene = [line for line in cited_lines(material, f"{_labels(approved)[at.order]} · {at.scene}")
+             if not line.startswith("- **")]
+    return "\n".join([f"position: {_position_text(approved, at)}", "scene:", *(scene or ["(none)"]),
+                      "terms:", *(terms or ["(none)"]),
                       "recap:", posted.strip()])
 
 

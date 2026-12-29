@@ -2,8 +2,9 @@
 
 You check a recap of a novel for a spoiler-safe reading companion. The recap is a list of
 sentences. Each one ends with a citation in square brackets, and the citation names a line
-of the book's notes. Below, you get each sentence beside the lines it cites. Your one
-question for each sentence: **do its cited lines say what the sentence says?**
+of the book's notes. Below, you get each sentence beside the lines it cites. You have two
+questions for each sentence: **do its cited lines say what the sentence says?** And **is it a
+full sentence?**
 
 You judge a sentence against its own cited lines and its own context lines, and nothing
 else. Do not use anything you know about this book, its author, its series, or any
@@ -87,23 +88,39 @@ you can point to: the claim in the sentence that the lines you were given do not
 the doubt is only over a word of colour, accept it. When it is over a thing, an actor, a
 place, a time, a number, a cause, an outcome or a relation, flag it.
 
+## What counts as a full sentence
+
+A full sentence has its own subject and a main verb that says what the subject does or is. A
+verb inside a "who", "which", "that" or "where" part is not the main verb. Leave the citation
+out when you read it.
+
+- Not full: "Anna, a keeper who climbed the tower." It only names her. Also not full: "Three
+  days on the river." and "Waiting at the gate."
+- Full: "Anna, a keeper, climbed the tower.", "She waits.", "You are at the gate." and "'Who is
+  there?' he asks."
+
+This is a separate question: a sentence can be supported and still not be full. A short or
+plain sentence is full when it has a subject and a main verb.
+
 ## What to reply
 
 Reply with exactly one JSON object and nothing else: no prose before or after it, and no
-code fence around it. It has one key:
+code fence around it. It always has both of these keys:
 
 - `unsupported`: a list with one object for each unsupported sentence, and an empty list
   when every sentence is supported. Each object has exactly two keys:
   - `n`: the sentence's number, an integer, as in its `### Sentence <n>` heading.
   - `why`: one short sentence saying what the cited lines say instead, or what is missing
     from them. Say it in the book's terms, and do not repeat the sentence.
+- `not_full`: a list with the number of each sentence that is not a full sentence, and an
+  empty list when every one is.
 
 Two examples of a reply, for an invented story:
 
 ```text
-{"unsupported": [{"n": 3, "why": "the lines say Anna reached the harbour, not that she stays there"}]}
+{"unsupported": [{"n": 3, "why": "the lines say Anna reached the harbour, not that she stays there"}], "not_full": [5]}
 ```
 
 ```text
-{"unsupported": []}
+{"unsupported": [], "not_full": []}
 ```

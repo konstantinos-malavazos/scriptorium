@@ -181,10 +181,11 @@ def _unsupported_line(pair: dict, why: str) -> str:
 
 def unsupported(reply: str, pairs: list[dict]) -> list[str] | None:
     """The check errors in a support model's JSON `reply` ({"unsupported": [{"n": int,
-    "why": str}]}), one per unsupported sentence in order of number; [] when it lists none.
+    "why": str}], "not_full": [int]}), in order of number: one per unsupported sentence and one
+    per sentence that is not a full one; [] when it lists none.
 
-    None when the reply is not that: no JSON object in it, a wrong shape, a `why` that is
-    not text, or an `n` that is not the number of one of `pairs`. The caller treats None as
+    None when the reply is not that: no JSON object in it, a key missing, a wrong shape, a
+    `why` that is not text, or a number that is not the number of one of `pairs`. The caller treats None as
     a failed run, never as a pass.
     """
     start, end = reply.find("{"), reply.rfind("}")
@@ -195,7 +196,8 @@ def unsupported(reply: str, pairs: list[dict]) -> list[str] | None:
     except ValueError:
         return None
     items = data.get("unsupported") if isinstance(data, dict) else None
-    if not isinstance(items, list):
+    not_full = data.get("not_full") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not isinstance(not_full, list):
         return None
     by_n = {p["n"]: p for p in pairs}
     reasons: dict[int, str] = {}
@@ -206,4 +208,13 @@ def unsupported(reply: str, pairs: list[dict]) -> list[str] | None:
         if type(n) is not int or n not in by_n or not isinstance(why, str) or not why.strip():
             return None
         reasons.setdefault(n, why.strip().rstrip("."))
-    return [_unsupported_line(by_n[n], reasons[n]) for n in sorted(reasons)]
+    if any(type(n) is not int or n not in by_n for n in not_full):
+        return None
+    errors: list[str] = []
+    for n in sorted({*reasons, *not_full}):
+        if n in reasons:
+            errors.append(_unsupported_line(by_n[n], reasons[n]))
+        if n in not_full:
+            errors.append(f'sentence {n} ("{_opening(by_n[n]["sentence"])}") is not a full sentence: give it its own '
+                          "subject and main verb, from its cited lines, or join it to the sentence beside it")
+    return errors
