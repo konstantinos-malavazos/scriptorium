@@ -504,6 +504,8 @@ def _ask_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> 
 
 def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> int:
     rid = step["id"]
+    # A run cut short leaves its job going, and the bot would start no new one while it runs.
+    recap.wait(run_dir, book)
     recap.record_path(run_dir, book).unlink(missing_ok=True)
     reply = ""
     for text in RECAP_TURNS:

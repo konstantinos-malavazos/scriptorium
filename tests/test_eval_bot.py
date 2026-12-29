@@ -836,6 +836,16 @@ def test_a_bot_that_starts_no_job_scores_an_empty_draft(bot, run_dir, capsys, mo
     assert _recap_path(run_dir, BOOK, "r2").exists()
 
 
+def test_recap_waits_for_a_job_left_by_a_run_cut_short(bot, job, run_dir, capsys, monkeypatch):
+    order = []
+    fake = bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir))
+    job(fake)
+    waited = recap_job.wait
+    monkeypatch.setattr(recap_job, "wait", lambda *args: order.append(len(fake.messages)) or waited(*args))
+    assert recap(run_dir, capsys)[0] == 0
+    assert order == [0, 2]
+
+
 def test_a_job_that_died_saves_no_posted_text(bot, job, run_dir, capsys):
     job(bot(reply=recap_job.STARTED_LINE, commands=recap_commands(run_dir)), state="writing", posted="")
     assert recap(run_dir, capsys)[0] == 0
