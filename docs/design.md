@@ -327,7 +327,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     the end of every sentence but the closing line, one per line it draws on). The check runs
     the same rules as for any answer, including the hint rule on the text as posted, and
     rejects a square bracket left once the citations go, and a recap with no sentence to
-    check. As clarity problems it also flags a known character outside who is in play (by any
+    check. A recap containing the fallback line ("can't answer") is rejected too. As clarity
+    problems it also flags a known character outside who is in play (by any
     word of their name or aka that is not shared with someone in play or used in lowercase by
     the material), a `## Terms` word whose first use has no gloss right after it (a gloss is
     words from the term's line, set off by a dash, comma or bracket after the whole name it

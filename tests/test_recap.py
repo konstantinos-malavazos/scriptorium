@@ -9,6 +9,7 @@ import pytest
 
 from bot import openclaw, recap
 from core.brief import RECAP_WORDS_MAX, Position, recap_words
+from core.cut import FALLBACK
 from core.extract import run as index
 from core.reader import move_to
 from core.support import RECAP_CLOSING, SUPPORT_INSTRUCTIONS
@@ -176,7 +177,7 @@ def test_a_draft_that_a_cut_cannot_save_still_gives_up(data, models, draft, reje
 
 
 def test_the_safety_rules_run_again_on_what_a_cut_leaves(data, models, monkeypatch):
-    monkeypatch.setattr(recap, "hedges", lambda text: [] if "She won" in text else ["a hint"])
+    monkeypatch.setattr(recap, "hedges", lambda text, advice: [] if "She won" in text else ["a hint"])
     fake = models([THREE] * 3, [verdict(2)] * 3)
     code, record = job(data)
     assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
@@ -363,6 +364,36 @@ def test_a_hint_is_caught_however_its_words_are_spaced(data, models, hedge, gap)
 def test_parts_of_a_hint_in_ordinary_text_still_pass(data, models, body):
     checked = code_checked(data, models, body)
     assert (checked.errors, checked.judged) == ([], True)
+
+
+FIX_A_HINT = "remove it and state only what the cited lines say"
+
+
+@pytest.mark.parametrize("body, quoted", [
+    *[(f"She said {hedge} [ch 1 · 1].", hedge) for hedge in recap.HEDGES],
+    (f"{FALLBACK} [ch 1 · 1]", FALLBACK),
+    ("That's not in what you've read so far [ch 1 · 1].", FALLBACK),
+    (f"Tamsin Rook crossed the bridge [ch 1 · 1]. {FALLBACK}", FALLBACK)])
+def test_a_recap_hint_error_says_to_remove_it_and_never_offers_the_fallback_line(data, models, body, quoted):
+    checked = code_checked(data, models, body)
+    hints = [p.error for p in checked.safety if p.kind == "hint"]
+    assert f"{quoted!r}: {FIX_A_HINT}" in hints
+    assert all(e.endswith(f": {FIX_A_HINT}") for e in hints), hints
+
+
+def test_the_writer_is_told_to_remove_a_hint_on_its_next_draft(data, models):
+    hinting = f"Up to ch 2 · scene 1:\nShe has not yet crossed [ch 1 · 1]. {FALLBACK}"
+    fake = models([hinting, DRAFT], [SUPPORTED])
+    job(data)
+    second = fake.written[1]
+    assert f"- {'not yet'!r}: {FIX_A_HINT}" in second and f"- {FALLBACK!r}: {FIX_A_HINT}" in second
+    assert "whole answer" not in second.split("# What the check rejected in it")[1]
+
+
+def test_an_answers_hint_error_still_offers_the_fallback_line():
+    assert recap.hedges("Up to ch 2 · scene 1:\nShe has not yet crossed [ch 1 · 1].") == [
+        "'not yet': stop after what you can cite and say nothing about what is missing; or make the whole answer "
+        'after the first line exactly "That\'s not in what you\'ve read so far."']
 
 
 @pytest.mark.parametrize("old, new, kind", [

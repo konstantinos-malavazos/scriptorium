@@ -141,15 +141,20 @@ def position_label(approved: dict, pos: Position) -> str:
     return next(u["label"] for u in approved["sections"] if u["order"] == pos.order)
 
 
-def hedges(answer: str) -> list[str]:
+ANSWER_HINT_ADVICE = ("stop after what you can cite and say nothing about what is missing; or make the whole answer "
+                      f"after the first line exactly {FALLBACK!r}")
+# A recap is never the fallback line, so its advice must not offer it.
+RECAP_HINT_ADVICE = "remove it and state only what the cited lines say"
+
+
+def hedges(answer: str, advice: str = ANSWER_HINT_ADVICE) -> list[str]:
     """An error for each of HEDGES in the answer after its first line, however its words are spaced, unless
-    that is exactly FALLBACK."""
+    that is exactly FALLBACK. Each one quotes the hint and gives `advice`."""
     body = answer.strip().partition("\n")[2].strip()
     if body == FALLBACK:
         return []
     flat = " ".join(body.replace("’", "'").lower().split())
-    return [f"{hedge!r}: stop after what you can cite and say nothing about what is missing; or make the "
-            f"whole answer after the first line exactly {FALLBACK!r}" for hedge in HEDGES if hedge in flat]
+    return [f"{hedge!r}: {advice}" for hedge in HEDGES if hedge in flat]
 
 
 def gather(data_dir: Path, book: str, upto: Position) -> Material:
@@ -219,7 +224,9 @@ def _support_errors(pairs: list[dict], reasons: list[str]) -> list[str] | None:
 # ---- the check ----
 
 def _core_problem(error: str) -> Problem:
-    return Problem(next((kind for words, kind in CORE_KINDS if words in error), "other"), error)
+    kind = next((kind for words, kind in CORE_KINDS if words in error), "other")
+    # The one core error of this kind is about the fallback line, and offers it as the whole answer.
+    return Problem(kind, f"{FALLBACK!r}: {RECAP_HINT_ADVICE}" if kind == "hint" else error)
 
 
 def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dict]]:
@@ -227,10 +234,10 @@ def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dic
     problems = [_core_problem(e) for e in check_answer(draft, material.approved, material.position)]
     posted = strip_citations(draft).strip()
     # On the posted text: a citation can split a hint in the draft.
-    problems += [Problem("hint", e) for e in hedges(posted)]
+    problems += [Problem("hint", e) for e in hedges(posted, RECAP_HINT_ADVICE)]
     # `hedges` lets the fallback line through: it answers a question, and is never a recap.
     if posted.partition("\n")[2].strip() == FALLBACK:
-        problems.append(Problem("hint", f"{FALLBACK!r} is no recap: write the recap from the material"))
+        problems.append(Problem("hint", f"{FALLBACK!r}: {RECAP_HINT_ADVICE}"))
     if "[" in posted or "]" in posted:
         problems.append(Problem("bracket", "a square bracket is left once the citations go: use brackets only for "
                                            "citations"))
