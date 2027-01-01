@@ -30,14 +30,14 @@ from pathlib import Path
 
 from bot import openclaw
 from bot.new_thread import book_name, thread_for
-from core.brief import (RECAP_WORDS_MAX, Position, build_brief, build_recap, recap_words, render_recap, stray_names,
-                        term_lines, unglossed_terms)
+from core.brief import (_NAME_WORD, RECAP_WORDS_MAX, Position, build_brief, build_recap, recap_words, render_recap,
+                        stray_names, term_lines, unglossed_terms)
 from core.cut import FALLBACK, check_answer, position_line, strip_citations
 from core.extract import _write_text, read_outputs
 from core.reader import saved_position
 from core.split import load_approved
-from core.support import (SUPPORT_INSTRUCTIONS, is_not_full, pair_sentences, rejected_sentences, sentences,
-                          support_message, unsupported, without_sentences)
+from core.support import (RECAP_CLOSING, SUPPORT_INSTRUCTIONS, is_not_full, pair_sentences, rejected_sentences,
+                          sentences, support_message, unsupported, without_sentences)
 
 STARTED_LINE = "Writing your recap. I'll post it here in a few minutes, once it passes the spoiler check."
 ALREADY_LINE = "I'm already writing your recap. I'll post it here once it passes the spoiler check."
@@ -46,6 +46,15 @@ FAILED_LINE = "Something went wrong while I was writing your recap, so there isn
 MOVED_LINE = "You've moved since I started your recap, so I didn't post it. Ask again for one at your new place."
 # The fallback's own words: outside the exact fallback they hint at what the reader hasn't seen.
 HEDGES = ("so far", "what you've read", "not yet", "isn't named", "not named")
+# The bot's own line under a recap that calls someone "they": one form, whose only open part is known names.
+THEY_LINE = 'I wrote "they" for {} because my notes don\'t give their gender.'
+THEY_ADVICE = (f'the "they" line has one form: {THEY_LINE.format("<names>")} Put it alone on its line, once, right '
+               'before the closing line, with no citation. <names> is "A", "A and B" or "A, B and C": people under '
+               '"Who is in play", each by a name your own sentences use.')
+_LIKE_THEY_LINE = re.compile(r"\bI wrote\W+they\W+for\b", re.IGNORECASE)
+_STRAIGHT_QUOTES = str.maketrans("“”’", "\"\"'")
+# A name's leading article stands in either case; an article alone is never a name.
+_ARTICLE = re.compile(r"(?:the|an?)(?!\S)", re.IGNORECASE)
 
 LIVE_DATA = Path("~/.openclaw/scriptorium").expanduser()
 CLONE_ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +75,7 @@ SUPPORT_FAILED_LINE = "the support check could not run"
 
 UNSUPPORTED = "unsupported"
 NO_ANSWER = "no support answer"
+BAD_THEY_LINE = "they line"
 STRAY_NAME, BOOK_TERM, TOO_LONG, HALF_SENTENCE = "stray name", "book term", "too long", "half sentence"
 # The only kinds a posted recap may still have: every other kind is safety, one nobody has named included.
 CLARITY_KINDS = frozenset((STRAY_NAME, BOOK_TERM, TOO_LONG, HALF_SENTENCE))
@@ -229,10 +239,51 @@ def _core_problem(error: str) -> Problem:
     return Problem(kind, f"{FALLBACK!r}: {RECAP_HINT_ADVICE}" if kind == "hint" else error)
 
 
+def _name_pattern(name: str) -> str:
+    """The pattern that finds `name`: as written, but for the case of a leading article."""
+    if not _ARTICLE.match(name):
+        return re.escape(name)
+    return f"[{name[0].upper()}{name[0].lower()}]{re.escape(name[1:])}"
+
+
+def _they_line(draft: str, key: list[dict]) -> tuple[str, bool] | None:
+    """None unless the line before `draft`'s closing line is a whole THEY_LINE naming only "Who is in play"
+    people. Else (the draft without it, whether the other sentences name everyone it names)."""
+    lines = draft.strip().split("\n")
+    # Line 1 is the position line.
+    filled = [i for i in range(1, len(lines)) if lines[i].strip()]
+    fields = [f for person in key for f in (person["name"], *person["aka"])]
+    known = {n.translate(_STRAIGHT_QUOTES) for f in fields
+             for n in (f, *(w for w in _NAME_WORD.findall(f) if w[:1].isupper())) if not _ARTICLE.fullmatch(n)}
+    if not known or len(filled) < 2 or lines[filled[-1]].strip() != RECAP_CLOSING:
+        return None
+    at = filled[-2]
+    # Names are matched against the known ones, never captured as free text.
+    name = f"(?:{'|'.join(map(_name_pattern, sorted(known, key=len, reverse=True)))})"
+    head, tail = map(re.escape, THEY_LINE.split("{}"))
+    found = re.fullmatch(f"{head}({name}(?:(?:, {name})* and {name})?){tail}",
+                         lines[at].strip().translate(_STRAIGHT_QUOTES))
+    if not found:
+        return None
+    rest = "\n".join(lines[:at] + lines[at + 1:])
+    told = " ".join(strip_citations(s) for s in sentences(rest)).translate(_STRAIGHT_QUOTES)
+    return rest, all(re.search(rf"(?<!\w){_name_pattern(n)}(?!\w)", told) for n in re.findall(name, found[1]))
+
+
+def _story(draft: str, key: list[dict]) -> str:
+    """`draft` without its "they" line. A line that may not stand as one stays, a sentence like any other."""
+    line = _they_line(draft, key)
+    return line[0] if line and line[1] else draft
+
+
 def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dict]]:
     """(the draft without its citations, the problems under every rule code can check, the sentence pairs)."""
     problems = [_core_problem(e) for e in check_answer(draft, material.approved, material.position)]
     posted = strip_citations(draft).strip()
+    story = _story(draft, material.recap["key"])
+    told = strip_citations(story).strip()
+    if _LIKE_THEY_LINE.search(told):
+        problems.append(Problem(BAD_THEY_LINE, THEY_ADVICE))
     # On the posted text: a citation can split a hint in the draft.
     problems += [Problem("hint", e) for e in hedges(posted, RECAP_HINT_ADVICE)]
     # `hedges` lets the fallback line through: it answers a question, and is never a recap.
@@ -241,11 +292,11 @@ def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dic
     if "[" in posted or "]" in posted:
         problems.append(Problem("bracket", "a square bracket is left once the citations go: use brackets only for "
                                            "citations"))
-    for word, name in stray_names(posted, material.recap["key"], material.characters, material.text):
+    for word, name in stray_names(told, material.recap["key"], material.characters, material.text):
         problems.append(Problem(STRAY_NAME, f'"{word}" ({name}) is not in "Who is in play": leave them out, or say '
                                             'only what their cited line says they do ("the one who …"), never a role '
                                             'or title no line gives them'))
-    for term in unglossed_terms(posted, term_lines(material.text)):
+    for term in unglossed_terms(told, term_lines(material.text)):
         problems.append(Problem(BOOK_TERM, f'"{term}" is a book term: put its plain meaning right after its first use '
                                            "(after the whole name when it is part of one), in words from its Terms "
                                            "line, set off by dashes (—) or commas, or use those plain words instead "
@@ -254,7 +305,7 @@ def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dic
     if words > RECAP_WORDS_MAX:
         problems.append(Problem(TOO_LONG, f"the recap is {words} words after its first line: cut it to "
                                           f"{RECAP_WORDS_MAX} or fewer"))
-    pairs, unpaired = pair_sentences(draft, material.text, material.recap["key"])
+    pairs, unpaired = pair_sentences(story, material.text, material.recap["key"])
     problems += [_core_problem(e) for e in unpaired]
     if not pairs and all(p.kind in CLARITY_KINDS for p in problems):
         problems.append(Problem("no sentence", "the recap has no sentence to check"))
@@ -342,7 +393,7 @@ def decide(checked: Checked, material: Material) -> Decision:
     if not going:
         result.why = "a safety problem names no sentence to cut"
         return result
-    before = sentences(checked.draft)
+    before = sentences(_story(checked.draft, material.recap["key"]))
     cut = [CutSentence(n, before[n - 1]) for n in going]
     would_go = ", ".join(c.reason() for c in cut)
     if 1 in going:
@@ -351,7 +402,12 @@ def decide(checked: Checked, material: Material) -> Decision:
     if len(going) > MAX_CUT:
         result.why = f"more than {MAX_CUT} sentences would go: {would_go}"
         return result
+    # A "they" line counts here as the sentence after the last judged one, so `going` never holds it.
     kept = without_sentences(checked.draft, going)
+    line = _they_line(kept, material.recap["key"])
+    if line and not line[1]:
+        # The cut took the story's last mention of someone the line names, so the line goes too.
+        kept = without_sentences(line[0], ())
     posted, problems, pairs = _rules(kept, material)
     left = Checked(kept, posted, problems)
     # Each sentence left must be the very one that was judged.

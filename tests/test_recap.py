@@ -3,15 +3,17 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 from bot import openclaw, recap
 from core.brief import RECAP_WORDS_MAX, Position, recap_words
-from core.cut import FALLBACK
+from core.cut import FALLBACK, check_answer, strip_citations
 from core.extract import run as index
 from core.reader import move_to
+from core.split import load_approved
 from core.support import RECAP_CLOSING, SUPPORT_INSTRUCTIONS
 from tests.index_fixture import StubWorker, fixture_split, write_split
 
@@ -614,6 +616,190 @@ def test_two_citations_on_a_sentence_are_both_taken_out(data, models):
     draft = "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1] [ch 2 · 1]."
     assert recap.check(draft, recap.gather(data, BOOK, AT)).posted == (
         "Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge.")
+
+
+# --- the "they" line ---
+
+# At AT, Tamsin Rook, Orrin Vale and Corvin Ashby are all in play.
+TOLD = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]. Orrin Vale watched the "
+        "crossing [ch 1 · 1].\n\nCorvin Ashby polished lenses all night [ch 2 · 1].")
+
+
+def they(names: str) -> str:
+    return f'I wrote "they" for {names} because my notes don\'t give their gender.'
+
+
+def under(*lines: str, story: str = TOLD) -> str:
+    """`story` with these lines between it and the closing line."""
+    return "\n".join([story, "", *lines, RECAP_CLOSING])
+
+
+@pytest.mark.parametrize("line", [
+    they("Tamsin"), they("Tamsin Rook"), they("Tamsin and Orrin"), they("Tamsin Rook, Orrin and Corvin Ashby"),
+    'I wrote “they” for Tamsin because my notes don’t give their gender.'])
+def test_the_they_line_is_posted_as_the_bots_own_line(data, models, line):
+    draft = under(line)
+    fake = models([draft], [SUPPORTED])
+    code, record = job(data)
+    assert code == 0 and record["checks"][0]["errors"] == []
+    assert fake.posts == [(f"channel:{THREAD}", strip_citations(draft))] and line in fake.posts[0][1]
+    assert line not in fake.judged[0] and "### Sentence 3" in fake.judged[0] and "### Sentence 4" not in fake.judged[0]
+    # The saved draft still passes the evaluator's cut check.
+    assert record["draft"] == draft and check_answer(draft, load_approved(data, BOOK), AT) == []
+
+
+@pytest.mark.parametrize("line", [
+    # A fact after, before or inside it.
+    they("Tamsin") + " Tamsin sold the bridge.",
+    they("Tamsin")[:-1] + " and she sold the bridge.",
+    they("Tamsin") + " Tamsin sold the bridge [ch 1 · 1].",
+    "Tamsin sold the bridge. " + they("Tamsin"),
+    "Tamsin sold the bridge [ch 1 · 1]. " + they("Tamsin"),
+    they("Tamsin, who sold the bridge,"),
+    they("Tamsin and the seller of the bridge"),
+    # A citation makes it a sentence of the story, which this one may never be.
+    they("Tamsin") + " [ch 1 · 1]",
+    they("Tamsin")[:-1] + " [ch 1 · 1].",
+    # Not the one form.
+    they("Tamsin, Orrin, and Corvin"), they("Tamsin, Orrin"), "I wrote they for Tamsin because of the notes.",
+    # Ilse Marrow comes later in the book.
+    they("Ilse"), they("Tamsin and Ilse Marrow")])
+def test_anything_else_that_looks_like_the_they_line_is_unsafe_and_says_the_right_form(data, models, line):
+    errors = rejected(data, models, under(line))
+    [error] = [e for e in errors if e.startswith('the "they" line')]
+    assert they("<names>") in error and "Who is in play" in error
+
+
+@pytest.mark.parametrize("draft", [
+    # Twice.
+    under(they("Tamsin"), they("Tamsin")),
+    under(they("Tamsin"), "", they("Orrin")),
+    # Before the last of the story, after the closing line, or with no closing line.
+    under(they("Tamsin"), "She waits on the far bank [ch 2 · 1]."),
+    under() + "\n" + they("Tamsin"),
+    TOLD + "\n\n" + they("Tamsin"),
+    # Corvin is in play, but this story never names him.
+    under(they("Corvin"), story=TOLD.rpartition("\n\n")[0]),
+    # A name only the line itself would put in the story.
+    under(they("Tamsin and Corvin"), story=TOLD.rpartition("\n\n")[0])])
+def test_the_they_line_is_taken_once_before_the_closing_line_for_people_the_story_names(data, models, draft):
+    assert any(e.startswith('the "they" line') for e in rejected(data, models, draft))
+
+
+def test_a_known_person_out_of_play_cannot_be_named_in_the_they_line(data, models):
+    draft = under(they("Orrin"), story="Up to ch 1 · scene 2:\nTamsin Rook saw Orrin Vale [ch 1 · 1].")
+    errors = rejected(data, models, draft, Position(1, 2))
+    assert any(e.startswith('the "they" line') for e in errors)
+
+
+def called(data, models, aka: str, story_as: str, line_as: str) -> recap.Checked:
+    """`check` on a recap whose story calls an in-play person `story_as` and whose "they" line calls them
+    `line_as`, that person also going by `aka`."""
+    models(verdicts=[SUPPORTED])
+    material = recap.gather(data, BOOK, AT)
+    material.recap["key"][0]["aka"].append(aka)
+    story = TOLD.replace("Tamsin Rook, a ferry hand,", f"{story_as}, a ferry hand,")
+    return recap.check(under(they(line_as), story=story), material)
+
+
+@pytest.mark.parametrize("aka, story_as, line_as", [
+    # A name word with punctuation stuck to it.
+    ("Kell, Warden of the Gate", "Kell", "Kell"), ("Kell, the ferryman", "Kell", "Kell"),
+    ("Aron Pike (Kell)", "Kell", "Kell"), ('Aron "Tiny" Pike', "Tiny", "Tiny"),
+    # A leading article in either case, in the story and in the line.
+    ("The Stranger", "the Stranger", "the Stranger"), ("The Stranger", "the Stranger", "The Stranger"),
+    ("The Stranger", "The Stranger", "the Stranger"), ("The Stranger", "The Stranger", "The Stranger")])
+def test_the_they_line_takes_a_name_as_the_story_may_write_it(data, models, aka, story_as, line_as):
+    assert called(data, models, aka, story_as, line_as).errors == []
+
+
+@pytest.mark.parametrize("aka, story_as, line_as", [
+    # An article alone is no name.
+    ("The Stranger", "The Stranger", "The"), ("The", "The Stranger", "The"),
+    # Only a leading article may change case.
+    ("The Stranger", "the stranger", "the Stranger"), ("The Stranger", "the Stranger", "the stranger"),
+    ('Aron "Tiny" Pike', "Tiny", "tiny")])
+def test_the_they_line_refuses_what_is_no_name(data, models, aka, story_as, line_as):
+    assert "they line" in recap.kinds(called(data, models, aka, story_as, line_as).safety)
+
+
+# Every character Python takes for a space, and the format characters, which hold the zero-width ones.
+ODD_SPACES = [c for c in map(chr, range(sys.maxunicode + 1))
+              if c != " " and (c.isspace() or unicodedata.category(c) == "Cf")]
+# Uncited, and starting like the "they" line: the line itself with a wrong name, and a free fact.
+FALSE_LINES = (they("Ilse"), "I wrote they for the ferryman: Ilse Marrow burns the docks.")
+
+
+def spaced(line: str, odd: str, gap: int) -> str:
+    """`line` with `odd` in place of the space after its word number `gap`."""
+    words = line.split(" ")
+    return " ".join(words[:gap]) + odd + " ".join(words[gap:])
+
+
+def test_an_uncited_sentence_like_the_they_line_is_never_safe_however_it_is_spaced(data, models):
+    # Verdicts that would pass the draft, should code ever let one through to the model.
+    fake = models(verdicts=[SUPPORTED] * 10_000)
+    material = recap.gather(data, BOOK, AT)
+    posted = []
+    for odd in ODD_SPACES:
+        for line in FALSE_LINES:
+            for gap in range(1, len(line.split(" "))):
+                false = spaced(line, odd, gap)
+                for place, draft in (("own line", under(false)),
+                                     ("in a paragraph", under(story=TOLD.replace(" Orrin", f" {false} Orrin"))),
+                                     ("beside a correct line", under(false, they("Tamsin")))):
+                    checked = recap.check(draft, material)
+                    if not checked.safety or recap.decide(checked, material).posts:
+                        posted.append((ascii(odd), gap, place, line))
+    assert posted == [] and fake.judged == []
+
+
+def test_an_uncited_sentence_like_the_they_line_is_never_posted_however_it_is_spaced(data, models):
+    posted = []
+    for odd in ODD_SPACES:
+        for line in FALSE_LINES:
+            fake = models([under(spaced(line, odd, 1))] * 3, [SUPPORTED] * 3)
+            job(data)
+            if fake.posts != [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]:
+                posted.append((ascii(odd), line))
+    assert posted == []
+
+
+def test_a_recap_of_only_the_they_line_has_no_sentence_to_check(data, models):
+    assert rejected(data, models, under(they("Tamsin"), story="Up to ch 2 · scene 1:"))
+
+
+def test_the_they_line_counts_toward_the_word_cap(data, models):
+    words = RECAP_WORDS_MAX + 1 - recap_words(strip_citations(under(they("Tamsin"))))
+    draft = under(they("Tamsin"), story=TOLD.replace("all night", "all night" + " long" * words))
+    assert unclear(data, models, draft) == ["the recap is 401 words after its first line: cut it to 400 or fewer"]
+
+
+@pytest.mark.parametrize("names, gone", [("Corvin", 3), ("Tamsin and Corvin", 3), ("Orrin", 2)])
+def test_a_cut_that_takes_a_named_person_out_of_the_story_drops_the_they_line(data, models, names, gone):
+    draft = under(they(names))
+    fake = models([draft] * 3, [verdict(gone)] * 3)
+    code, record = job(data)
+    assert code == 0 and "I wrote" not in fake.posts[0][1] and "\n\n\n" not in fake.posts[0][1]
+    assert fake.posts[0][1].endswith("\n\n" + RECAP_CLOSING)
+    assert fake.posts[0][1] == strip_citations(record["draft"]) and len(record["cut"]) == 1
+
+
+def test_a_cut_that_leaves_the_named_people_keeps_the_they_line(data, models):
+    draft = under(they("Tamsin and Corvin"))
+    fake = models([draft] * 3, [verdict(2)] * 3)
+    code, record = job(data)
+    assert code == 0 and record["cut"] == ["Orrin Vale watched the crossing [ch 1 · 1]."]
+    assert f"\n{they('Tamsin and Corvin')}\n{RECAP_CLOSING}" in fake.posts[0][1]
+
+
+def test_the_they_line_does_not_shift_the_numbers_of_the_sentences(data, models):
+    draft = under(they("Tamsin"))
+    fake = models([draft] * 3, [verdict(2, not_full=[3])] * 3)
+    code, record = job(data)
+    assert code == 0 and they("Tamsin") in fake.posts[0][1]
+    [left] = record["clarity"]
+    assert left.startswith('sentence 2 ("Corvin Ashby polished')
 
 
 # --- launching the job ---

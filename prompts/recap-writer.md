@@ -30,12 +30,30 @@ files, search nothing.
 - Anyone else is left out, or is "the one who …" in the words of their cited line, never a
   made-up role.
 - Never write a list of bare names.
+- Write "he" or "she" ("his", "her") for a person only where the material shows it for them, by
+  a pronoun or a word such as "mother" or "king". Otherwise use their name or "they". Never guess
+  from a name.
+- If you write "they" for a named person for that reason, add this line on its own, right before
+  `Ask me about anyone else.`, once, in exactly these words and with no citation:
+
+```text
+I wrote "they" for Anna because my notes don't give their gender.
+```
+
+  Name everyone it applies to, each spelled as your other sentences spell them. Several names are
+  joined like this:
+
+```text
+I wrote "they" for Anna, Marta and Kell because my notes don't give their gender.
+```
+
+  Two are `Anna and Marta`. When there is no such person, leave the line out.
 
 ## Facts and citations
 
 - Copy citations from the material in square brackets, like `[ch 9 · 2]`: at the end of every
-  sentence but the closing line, one per line it draws on. Use square brackets for nothing
-  else.
+  sentence but the closing line, one per line it draws on. The "they" line takes none either.
+  Use square brackets for nothing else.
 - Write only what the cited lines say. Never generalise past them.
 - A plan, wish or decision stays one: "resolves to have him trained" never becomes "was
   trained".
@@ -52,8 +70,8 @@ files, search nothing.
 ## Never
 
 - Never list the book's sections.
-- Never hint at what comes after the reader's scene, or say that something is missing or still
-  unknown to the reader. The check refuses "so far", "what you've read", "not yet", "isn't
+- Never hint at what comes after the reader's scene, or, outside the "they" line, say that
+  something is missing or still unknown to the reader. The check refuses "so far", "what you've read", "not yet", "isn't
   named" and "not named" anywhere.
 
 ## If your last draft was rejected

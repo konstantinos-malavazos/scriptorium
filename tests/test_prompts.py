@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 
+from bot.recap import _they_line
 from core.brief import Position, render_recap
 from core.cut import FALLBACK, check_answer, position_line
 from core.evaluate import ACCURACY_KINDS, TRAP_KINDS, _judge_message, book_text, check_question, parse_judgement
@@ -12,7 +13,7 @@ from core.evaluate import TOP_OPTIONAL as EVAL_TOP_OPTIONAL
 from core.extract import INSTRUCTIONS
 from core.merge import chapter0_tag, tag
 from core.split import _unit_words, load_approved
-from core.support import SUPPORT_INSTRUCTIONS, support_message, unsupported
+from core.support import RECAP_CLOSING, SUPPORT_INSTRUCTIONS, support_message, unsupported
 from core.validate import CHARACTER_FIELDS, CHARACTER_OPTIONAL, SCENE_FIELDS, TERM_FIELDS, TOP_FIELDS, validate
 from tests.index_fixture import fixture_split, write_split
 
@@ -28,6 +29,7 @@ JUDGE = PROMPTS / "agents" / "judge.md"
 RECAP_JUDGE = PROMPTS / "agents" / "recap-judge.md"
 RECAP_READER = PROMPTS / "agents" / "recap-reader.md"
 RECAP_SUPPORT = PROMPTS / "recap-support.md"
+RECAP_WRITER = PROMPTS / "recap-writer.md"
 EVAL_SKILL = PROMPTS / "skills" / "evaluate-book" / "SKILL.md"
 BOT_EVAL_SKILL = PROMPTS / "skills" / "evaluate-bot" / "SKILL.md"
 JUDGE_DENIED = {"Read", "Write", "Edit", "NotebookEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch",
@@ -424,6 +426,16 @@ def test_recap_reader_example_message_is_what_core_builds(tmp_path):
     approved = load_approved(tmp_path, "example")
     assert _recap_reader_message(approved, Position(1, 1), material, posted) == message
     assert _recap_reader_message(approved, Position(1, 1), "Up to ch 4 · scene 1:\n", posted).splitlines()[1:5] == ["scene:", "(none)", "terms:", "(none)"]
+
+
+def test_recap_writer_example_they_lines_are_ones_the_recap_accepts():
+    examples = re.findall(r'^I wrote "they" for .+$', RECAP_WRITER.read_text(encoding="utf-8"), re.MULTILINE)
+    assert examples
+    key = [{"name": name, "aka": []} for name in ("Anna", "Marta", "Kell")]
+    story = "Up to ch 4 · scene 1:\nAnna, Marta and Kell meet at the tower [ch 4 · 1]."
+    for line in examples:
+        found = _they_line(f"{story}\n{line}\n{RECAP_CLOSING}", key)
+        assert found and found[1], line
 
 
 def test_recap_support_instructions_are_the_prompts_file():

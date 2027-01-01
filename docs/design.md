@@ -291,6 +291,14 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     A plan, wish or decision stays one ("resolves to have him trained" is never "was
     trained"), and no sentence goes past what its cited lines say: a second model is
     asked about every sentence before the recap is posted.
+  - **"They" is explained.** A recap that says "they" because the material gives no gender
+    says so on its own line right before the closing line: `I wrote "they" for <names>
+    because my notes don't give their gender.`, with `<names>` as "A", "A and B" or "A, B
+    and C". It is the bot's own line: no citation, not sent to the support check, counted in
+    the 400 words. It passes only whole, in that one form and place, once, naming people who
+    are in play and whom the other sentences name; anything else like it is a safety problem.
+    When a cut takes the last mention of someone it names, the line goes and the recap still
+    posts.
   - **Only safety withholds it.** A safety problem could tell the reader something false or
     something they have not read yet. It withholds the recap. A clarity problem makes the recap
     harder to read: an unexplained book term, someone who isn't a main person right now, a half
@@ -324,7 +332,8 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     cut; the whole text, Terms included, stays within 12,000 characters, the same budget
     as `read`.
   - **Citations are hidden from the reader.** The model writes a tagged draft (a citation at
-    the end of every sentence but the closing line, one per line it draws on). The check runs
+    the end of every sentence but the closing line and the "they" line, one per line it draws
+    on). The check runs
     the same rules as for any answer, including the hint rule on the text as posted, and
     rejects a square bracket left once the citations go, and a recap with no sentence to
     check. A recap containing the fallback line ("can't answer") is rejected too. As clarity

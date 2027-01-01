@@ -44,6 +44,8 @@ description of a person or a gloss of a term, from its context lines. Accept:
   match that term's line, even when the cited line only names the term. So is a plain word
   that is a true general name for what the line names: "birds" for "two trained
   marsh-hawks", "a boat" for "the skiff";
+- "they" for one person;
+- a "he" or "she" that the cited and context lines say nothing about: another line may show it;
 - words that tell the reader this is where they are now ("You are at the point where …"),
   around a fact the cited lines state;
 - a plan, a wish, a fear or a decision stated as one. "He means to leave" is supported by
@@ -59,6 +61,7 @@ Flag a sentence when it states something its cited lines do not:
 - a state or outcome the lines do not give. "She stays in the city" is unsupported by
   "she reaches the city"; "he wins" by "he fights"; "the door is open" by "he knocks";
 - the wrong actor, or the actor and the target swapped;
+- a "he" or "she" that a cited or context line contradicts;
 - a place, a time, a number, a cause or a relation between people (mother, brother, ally,
   enemy) that no cited line and no context line states. A relation you know only from
   outside the lines is unsupported, even when it is true;
