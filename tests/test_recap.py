@@ -152,15 +152,98 @@ def test_a_draft_that_a_cut_cannot_save_still_gives_up(data, models, draft, reje
     assert record["state"] == "gave_up" and record["cut"] == []
 
 
-def test_errors_the_code_rules_found_never_lead_to_a_cut(data):
-    # The support model never ran on such a draft, so no sentence of it has passed.
+def test_only_errors_the_support_model_gave_lead_to_a_cut_of_what_it_rejects(data, models):
+    fake = models()
     material = recap.gather(data, BOOK, AT)
-    errors = recap.check(UNCITED, material).errors
-    assert errors and recap.cut_rejected(UNCITED, errors, material) is None
+    by_rules = recap.check(UNCITED, material)
+    assert by_rules.errors and recap.save_by_cutting(UNCITED, by_rules, material).posted is None
     rejected_by_model = 'sentence 2 ("She won…") says more than [ch 1 · 1] does: x'
-    assert recap.cut_rejected(THREE, [rejected_by_model], material) is not None
-    assert recap.cut_rejected(THREE, [rejected_by_model, *errors], material) is None
-    assert recap.cut_rejected(THREE, [recap.SUPPORT_FAILED_LINE], material) is None
+    checked = recap.Checked(POSTED, [rejected_by_model], judged=True)
+    assert recap.save_by_cutting(THREE, checked, material).posted is not None
+    for bad in (recap.Checked(POSTED, [rejected_by_model]), recap.Checked(POSTED, []),
+                recap.Checked(POSTED, [rejected_by_model, *by_rules.errors], judged=True),
+                recap.Checked(POSTED, [recap.SUPPORT_FAILED_LINE], support_failed=True)):
+        assert recap.save_by_cutting(THREE, bad, material).posted is None
+    assert fake.judged == []
+
+
+# At this place Orrin Vale is known but not in play.
+STRAY_AT = Position(1, 2)
+STRAY = ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge [ch 1 · 1]. Orrin watched her [ch 1 · 1].\n\n"
+         "She slept [ch 1 · 2]. She woke [ch 1 · 2].\n\nAsk me about anyone else.")
+
+
+def stray_job(data) -> tuple[int, dict]:
+    move_to(data, BOOK, STRAY_AT)
+    return job(data, STRAY_AT)
+
+
+def test_a_sentence_with_a_stray_name_is_cut_on_the_last_check_and_the_rest_is_checked_then_posted(data, models):
+    fake = models([STRAY] * 3, [SUPPORTED])
+    code, record = stray_job(data)
+    assert code == 0
+    assert [text for _, text in fake.posts] == ["Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge.\n\n"
+                                                "She slept. She woke.\n\nAsk me about anyone else."]
+    assert len(fake.written) == 3 and '"Orrin" (Orrin Vale) is not in "Who is in play"' in fake.written[2]
+    [judged] = fake.judged
+    assert "Orrin watched" not in judged
+    assert all(f"sentence: {s}" in judged for s in ("Tamsin Rook crossed the bridge [ch 1 · 1].",
+                                                    "She slept [ch 1 · 2].", "She woke [ch 1 · 2]."))
+    assert record["cut"] == ["Orrin watched her [ch 1 · 1]."] and "Orrin" not in record["draft"]
+    assert record["checks"][-1]["draft"] == STRAY
+    assert record["checks"][-1]["after_cut"] == {"errors": [], "notes": []}
+
+
+def test_a_sentence_the_support_check_rejects_after_a_stray_name_cut_is_cut_too(data, models):
+    # The check numbers the sentences that are left, so its 2 is "She slept".
+    fake = models([STRAY] * 3, [verdict(2)])
+    code, record = stray_job(data)
+    assert code == 0 and len(fake.judged) == 1
+    assert fake.posts[0][1] == ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge.\n\nShe woke.\n\n"
+                                "Ask me about anyone else.")
+    assert record["cut"] == ["Orrin watched her [ch 1 · 1].", "She slept [ch 1 · 2]."]
+
+
+def test_a_name_broken_over_two_sentences_takes_both(data, models):
+    draft = STRAY.replace("Orrin watched her [ch 1 · 1].", "She saw Orrin [ch 1 · 1]. Vale’s lamp was lit [ch 1 · 1].")
+    fake = models([draft] * 3, [SUPPORTED])
+    code, record = stray_job(data)
+    assert code == 0 and "Orrin" not in fake.posts[0][1] and "Vale" not in fake.posts[0][1]
+    assert len(record["cut"]) == 2
+
+
+@pytest.mark.parametrize("verdicts", [[BROKEN, BROKEN], ["no json here", BROKEN], [DEADLINE]])
+def test_no_answer_from_the_support_check_after_a_stray_name_cut_posts_nothing(data, models, verdicts):
+    fake = models([STRAY] * 3, verdicts)
+    code, record = stray_job(data)
+    assert code == 1 and fake.verdicts == []
+    assert fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert (record["state"], record["cut"], record["draft"]) == ("gave_up", [], STRAY)
+    assert record["checks"][-1]["after_cut"]["errors"] == [recap.SUPPORT_FAILED_LINE]
+
+
+@pytest.mark.parametrize("draft, verdicts", [
+    # The name is in the opening.
+    (STRAY.replace("crossed the bridge", "crossed the bridge with Orrin"), []),
+    # Three sentences hold one.
+    (STRAY.replace("She slept", "Vale slept").replace("She woke", "Orrin woke"), []),
+    # The support check's rejections take the count over two.
+    (STRAY, [verdict(2, 3)]),
+    (STRAY.replace("She slept", "Vale slept"), [verdict(2)]),
+    # The support check rejects the opening.
+    (STRAY, [verdict(1)]),
+    # Another rule is broken: a sentence with no citation, then the word cap.
+    (STRAY.replace("She slept [ch 1 · 2].", "She slept."), []),
+    (STRAY.replace("She slept", "She slept" + " well" * 400), []),
+    # The cut takes the only explanation of a book term.
+    (STRAY.replace("Orrin watched her", "Orrin has quillfeather — a thing from ch 1 —").replace(
+        "She woke", "She woke with quillfeather"), [])])
+def test_a_stray_name_draft_that_a_cut_cannot_save_gives_up(data, models, draft, verdicts):
+    fake = models([draft] * 3, verdicts)
+    code, record = stray_job(data)
+    assert code == 1 and len(fake.judged) == len(verdicts)
+    assert fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert (record["state"], record["cut"], record["draft"]) == ("gave_up", [], draft)
 
 
 def test_after_three_rejected_drafts_the_thread_gets_the_give_up_line_and_no_draft(data, models):
@@ -266,7 +349,7 @@ def test_both_runs_are_throwaway_sessions_on_the_bots_model_in_an_empty_folder(d
     fake = models([DRAFT], [SUPPORTED])
     job(data)
     for (args, in_cwd, cwd), timeout in zip(fake.runs, (recap.WRITER_TIMEOUT_S, recap.SUPPORT_TIMEOUT_S), strict=True):
-        assert "--json" in args and "--thinking" not in args
+        assert "--json" in args and args[args.index("--thinking") + 1] == "high"
         assert args[args.index("--model") + 1] == "deepseek/deepseek-v4-flash"
         assert args[args.index("--timeout") + 1] == str(timeout)
         assert in_cwd == [] and not cwd.exists()
@@ -308,8 +391,9 @@ def test_a_bracket_left_after_the_citations_go_is_rejected(data, models, stray):
 def test_a_name_outside_who_is_in_play_is_rejected(data, models):
     # Orrin Vale is known at ch 1 · scene 2, but not in play.
     draft = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
-    [error] = rejected(data, models, draft, Position(1, 2))
-    assert error.startswith('"Orrin Vale" is not in "Who is in play": leave them out')
+    errors = rejected(data, models, draft, Position(1, 2))
+    assert [e.partition(" is not in ")[0] for e in errors] == ['"Orrin" (Orrin Vale)', '"Vale" (Orrin Vale)']
+    assert all('is not in "Who is in play": leave them out' in e for e in errors)
 
 
 @pytest.mark.parametrize("carried", ["quillfeather", "the Great Quillfeather, where ninety died,"])

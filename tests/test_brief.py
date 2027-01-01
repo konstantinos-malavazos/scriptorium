@@ -484,13 +484,14 @@ def strays(draft, key=(FREEDA, PAUL)):
 
 
 def test_a_known_character_outside_who_is_in_play_is_a_stray():
-    assert strays("The story opens with Galter Stike in the cells.") == ["Galter Stike"]
-    assert strays("Stike is led out.") == ["Galter Stike"]
+    assert strays("The story opens with Galter Stike in the cells.") == [("Galter", "Galter Stike"),
+                                                                        ("Stike", "Galter Stike")]
+    assert strays("Stike is led out.") == [("Stike", "Galter Stike")]
 
 
 def test_a_stray_name_word_the_material_uses_in_lowercase_does_not_count():
     assert strays("The Lord Governor smiles at Freeda.") == []
-    assert strays("The Lord Governor smiles; Orbiton’s son waits.") == ["Lord Governor Orbiton"]
+    assert strays("The Lord Governor smiles; Orbiton’s son waits.") == [("Orbiton", "Lord Governor Orbiton")]
 
 
 def test_a_role_entry_and_lowercase_aka_words_are_never_strays():
@@ -499,17 +500,26 @@ def test_a_role_entry_and_lowercase_aka_words_are_never_strays():
 
 def test_a_name_word_shared_with_someone_in_play_does_not_count():
     assert strays("Paul Atreides, called Muad'Dib, rides.") == []
-    assert strays("Leto Atreides rides.") == ["Leto Atreides"]
+    assert strays("Leto Atreides rides.") == [("Leto", "Leto Atreides")]
 
 
 def test_stray_names_match_whole_words_case_sensitively_with_a_possessive():
     assert strays("Tariqs tariq stiked GalterStike.") == []
-    assert strays("Tariq's knife.") == ["Assan Tariq"]
+    assert strays("Tariq's knife.") == [("Tariq", "Assan Tariq")]
 
 
 def test_stray_names_come_in_order_of_first_use_once_each():
-    assert strays("Orbiton waits, then Galter Stike, then Orbiton again.") == ["Lord Governor Orbiton",
-                                                                               "Galter Stike"]
+    assert strays("Orbiton waits, then Galter Stike, then Orbiton again.") == [
+        ("Orbiton", "Lord Governor Orbiton"), ("Galter", "Galter Stike"), ("Stike", "Galter Stike")]
+
+
+def test_a_stray_alias_is_reported_with_the_word_in_the_draft_and_the_main_name():
+    assert strays("Muad'Dib rides.", key=(FREEDA,)) == [("Muad'Dib", "Paul Atreides")]
+
+
+def test_a_stray_person_named_by_several_words_comes_back_once_for_each_word():
+    assert strays("Muad'Dib rides. Paul waits for Muad'Dib.", key=(FREEDA,)) == [
+        ("Muad'Dib", "Paul Atreides"), ("Paul", "Paul Atreides")]
 
 
 def test_people_in_play_are_never_strays():
@@ -520,8 +530,8 @@ def test_a_word_of_a_listed_term_is_left_to_the_term_check():
     material = MATERIAL + "\n## Terms\n\n- **Muad'Dib**: the name the desert people gave Paul [ch 1 · 1]\n"
     draft = "Leto, Muad'Dib's son, waits."
     assert stray_names(draft, [LETO], CAST, material) == []
-    assert stray_names(draft + " Paul rides.", [LETO], CAST, material) == ["Paul Atreides"]
-    assert stray_names(draft, [LETO], CAST, MATERIAL) == ["Paul Atreides"]
+    assert stray_names(draft + " Paul rides.", [LETO], CAST, material) == [("Paul", "Paul Atreides")]
+    assert stray_names(draft, [LETO], CAST, MATERIAL) == [("Muad'Dib", "Paul Atreides")]
 
 
 ADEPT = {"adept": "a trainee of the order"}

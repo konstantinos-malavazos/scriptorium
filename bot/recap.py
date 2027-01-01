@@ -5,13 +5,14 @@
 `bot.discuss recap` calls `start`, which launches this module and returns a line for the agent to
 relay; the agent never sees the material, a draft or the recap. The job drafts with one model run,
 checks the draft with code and a second model run, and hands the errors to the next draft, at most
-MAX_CHECKS times. When all the last check rejects is a sentence or two, those are cut (`cut_rejected`).
+MAX_CHECKS times. When all the last check rejects is a sentence or two, those are cut (`save_by_cutting`).
 It posts the checked text, or one line saying there is no recap. Outside the live
 data folder (an evaluation run) it posts nothing and only writes the record.
 
 The record is <book>/recap.json: `state` (writing, posted, gave_up, moved or failed), `position`,
 `draft` (the last tagged draft, without any cut sentence), `cut` (the sentences cut from it), `posted`
-(what the thread got) and `checks`, one entry per attempt.
+(what the thread got) and `checks`, one entry per attempt; the last has `after_cut`, the errors and notes
+of the check on what a stray name cut left, when there was one.
 """
 import argparse
 import fcntl
@@ -33,8 +34,8 @@ from core.cut import FALLBACK, check_answer, position_line, strip_citations
 from core.extract import _write_text, read_outputs
 from core.reader import saved_position
 from core.split import load_approved
-from core.support import (SUPPORT_INSTRUCTIONS, pair_sentences, rejected_sentences, support_message, unsupported,
-                          without_sentences)
+from core.support import (SUPPORT_INSTRUCTIONS, pair_sentences, rejected_sentences, sentences, support_message,
+                          unsupported, without_sentences)
 
 STARTED_LINE = "Writing your recap. I'll post it here in a few minutes, once it passes the spoiler check."
 ALREADY_LINE = "I'm already writing your recap. I'll post it here once it passes the spoiler check."
@@ -53,8 +54,9 @@ LOG_FILE = "recap.log"
 MAX_CHECKS = 3
 MAX_CUT = 2
 STOP_WAIT_S = 20
-# The bot's own chat model. Never pass --thinking alongside it: it runs at the config's default, max.
+# The bot's own chat model. Recap runs alone pass --thinking; answers and indexing keep the config's default, max.
 MODEL = "deepseek/deepseek-v4-flash"
+THINKING = "high"
 WRITER_TIMEOUT_S = 900
 SUPPORT_TIMEOUT_S = 450
 SUPPORT_DEADLINE_TEXT = "deadline"  # what `openclaw agent exec` says when --timeout runs out
@@ -80,11 +82,13 @@ class Material:
 
 @dataclass
 class Checked:
-    """`posted` is the draft without its citations; it may be posted only when `errors` is empty."""
+    """`posted` is the draft without its citations; it may be posted only when `judged` (the support model
+    answered for every sentence) and `errors` is empty."""
     posted: str
     errors: list[str]
     notes: list[str] = field(default_factory=list)
     support_failed: bool = False
+    judged: bool = False
 
 
 def position_label(approved: dict, pos: Position) -> str:
@@ -121,7 +125,7 @@ def _model_run(message: str, timeout_s: int) -> str:
         prompt.write_text(message, encoding="utf-8")
         cwd.mkdir()
         return openclaw.call(["agent", "exec", "--message-file", str(prompt), "--model", MODEL,
-                              "--cwd", str(cwd), "--timeout", str(timeout_s), "--json"])
+                              "--cwd", str(cwd), "--timeout", str(timeout_s), "--thinking", THINKING, "--json"])
 
 
 def writer_message(material: str, rejected: str = "", errors: list[str] | None = None) -> str:
@@ -167,15 +171,23 @@ def _support_errors(pairs: list[dict], reasons: list[str]) -> list[str] | None:
 
 # ---- the check ----
 
+def _strays(text: str, material: Material) -> list[tuple[str, str]]:
+    return stray_names(text, material.recap["key"], material.characters, material.text)
+
+
+def _stray_errors(posted: str, material: Material) -> list[str]:
+    return [f'"{word}" ({name}) is not in "Who is in play": leave them out, or say only what their cited '
+            'line says they do ("the one who …"), never a role or title no line gives them'
+            for word, name in _strays(posted, material)]
+
+
 def _rules(draft: str, material: Material) -> tuple[str, list[str], list[dict]]:
     """(the draft without its citations, the errors of every rule code can check, the sentence pairs)."""
     errors = check_answer(draft, material.approved, material.position) + hedges(draft)
     posted = strip_citations(draft).strip()
     if "[" in posted or "]" in posted:
         errors.append("a square bracket is left once the citations go: use brackets only for citations")
-    for name in stray_names(posted, material.recap["key"], material.characters, material.text):
-        errors.append(f'"{name}" is not in "Who is in play": leave them out, or say only what their cited '
-                      'line says they do ("the one who …"), never a role or title no line gives them')
+    errors += _stray_errors(posted, material)
     for term in unglossed_terms(posted, term_lines(material.text)):
         errors.append(f'"{term}" is a book term: put its plain meaning right after its first use (after the '
                       "whole name when it is part of one), in words from its Terms line, set off by dashes (—) "
@@ -206,27 +218,79 @@ def check(draft: str, material: Material) -> Checked:
         found = None
     if found is None:
         return Checked(posted, [SUPPORT_FAILED_LINE], notes, support_failed=True)
-    return Checked(posted, found, notes)
+    return Checked(posted, found, notes, judged=True)
 
 
-def cut_rejected(draft: str, errors: list[str], material: Material) -> tuple[str, list[str]] | None:
-    """(the draft without the sentences `errors` reject, those sentences), or None when it cannot be saved.
+@dataclass(frozen=True)
+class CutSentence:
+    """`n` is its number in the draft as written; `words` the stray names in it, empty when it was the
+    support check that rejected it."""
+    n: int
+    sentence: str
+    words: tuple[str, ...]
 
-    `errors` must be what `check` gave for `draft`. Only the support model's errors allow a cut: it judges
-    each sentence by itself and ran on all of them, so every sentence that stays has passed. None when any
-    other error is there, the opening sentence or more than MAX_CUT sentences would go, or what is left
-    breaks a rule (a term whose explanation went with the cut) or no longer reads as the same sentences."""
-    numbers = rejected_sentences(errors)
-    if numbers is None or 1 in numbers or len(numbers) > MAX_CUT:
-        return None
-    before = {p["n"]: p["sentence"] for p in _rules(draft, material)[2]}
-    if not set(numbers) <= set(before):
-        return None
-    kept = without_sentences(draft, numbers)
-    _, broken, pairs = _rules(kept, material)
-    if broken or [p["sentence"] for p in pairs] != [s for n, s in before.items() if n not in numbers]:
-        return None
-    return kept, [before[n] for n in numbers]
+    def reason(self) -> str:
+        """Which sentence and why, without its text: only the stray names are quoted."""
+        names = ", ".join(f'"{w}"' for w in self.words)
+        return f"sentence {self.n} ({f'stray name {names}' if names else 'rejected by the support check'})"
+
+
+@dataclass
+class CutResult:
+    """`posted` is the text that may be posted, None when the draft cannot be saved, and then `why` says so
+    without quoting the draft. `checked` is the last check that ran, on `draft` or on it before the last cut."""
+    draft: str
+    checked: Checked
+    cut: list[CutSentence] = field(default_factory=list)
+    posted: str | None = None
+    why: str = ""
+
+
+def _cut(result: CutResult, found: dict[int, tuple[str, ...]], material: Material) -> str | None:
+    """Take the sentences numbered in `found` (with their stray names) out of `result.draft`. The text that is
+    left once every code rule passes on it, or None, with `result.why` set and nothing taken out."""
+    before = sentences(result.draft)
+    gone = {c.n for c in result.cut}
+    numbers = [n for n in range(1, len(before) + len(gone) + 1) if n not in gone]
+    going = [CutSentence(numbers[n - 1], before[n - 1], words) for n, words in sorted(found.items())]
+    would_go = ", ".join(c.reason() for c in result.cut + going)
+    if not going:
+        result.why = "no sentence holds what the check rejects"
+    elif 1 in found:
+        result.why = f"the opening sentence would go: {would_go}"
+    elif len(result.cut) + len(going) > MAX_CUT:
+        result.why = f"more than {MAX_CUT} sentences would go: {would_go}"
+    else:
+        kept = without_sentences(result.draft, found)
+        posted, broken, pairs = _rules(kept, material)
+        # Each sentence left must be the very one that was, or is to be, judged.
+        if not broken and [p["sentence"] for p in pairs] == [s for n, s in enumerate(before, 1) if n not in found]:
+            result.draft, result.cut = kept, result.cut + going
+            return posted
+        result.why = f"what is left breaks a rule once these go: {would_go}"
+    return None
+
+
+def save_by_cutting(draft: str, checked: Checked, material: Material) -> CutResult:
+    """What can be posted of `draft`, given what `check` said of it; at most MAX_CUT sentences are cut.
+
+    When stray names are its only errors, every sentence with one goes and the support model judges the rest.
+    Sentences the support model rejects, then or in `checked`, go without another run: it judges each sentence
+    by itself and ran on all of them, so every one that stays has passed. The opening is never cut."""
+    result = CutResult(draft, checked)
+    if checked.errors and checked.errors == _stray_errors(checked.posted, material):
+        words = {n: tuple(word for word, _ in _strays(strip_citations(sentence), material))
+                 for n, sentence in enumerate(sentences(draft), 1)}
+        if _cut(result, {n: tuple(dict.fromkeys(w)) for n, w in words.items() if w}, material) is None:
+            return result
+        checked = result.checked = check(result.draft, material)
+    if not checked.judged:
+        result.why = SUPPORT_FAILED_LINE if checked.support_failed else "a rule other than stray names is broken"
+    elif not checked.errors:
+        result.posted = checked.posted
+    else:
+        result.posted = _cut(result, dict.fromkeys(rejected_sentences(checked.errors) or [], ()), material)
+    return result
 
 
 # ---- the job ----
@@ -264,9 +328,13 @@ def write_recap(material: Material, record: dict) -> str | None:
         recheck = checked.support_failed
         if not recheck:
             errors = checked.errors
-            if n == MAX_CHECKS and (saved := cut_rejected(draft, errors, material)) is not None:
-                record["draft"], record["cut"] = saved
-                return strip_citations(record["draft"]).strip()
+        if n == MAX_CHECKS:
+            saved = save_by_cutting(draft, checked, material)
+            if saved.checked is not checked:
+                record["checks"][-1]["after_cut"] = {"errors": saved.checked.errors, "notes": saved.checked.notes}
+            if saved.posted is not None:
+                record["draft"], record["cut"] = saved.draft, [c.sentence for c in saved.cut]
+            return saved.posted
     return None
 
 

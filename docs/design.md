@@ -295,7 +295,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     before posting sometimes posted without checking. `bot.discuss recap` starts the job in
     the background and returns one line for the bot to relay; the bot never sees the
     material, a draft or the recap. The job asks the bot's own model for a draft in a
-    throwaway `openclaw agent exec` session (`prompts/recap-writer.md`), checks it, and gives
+    throwaway `openclaw agent exec` session at high thinking (`prompts/recap-writer.md`), checks it, and gives
     the errors to a new session for the next draft, at most 3 checks. A draft from a session
     that used any tool is thrown away. Only a draft that passed is posted. Otherwise the
     thread gets one line saying there is no recap, and the same if the reader moved while it
@@ -303,7 +303,7 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     leaves it alone, and at another one stops it and starts afresh. This guarantees that the check ran,
     not that it catches every spoiler.
   - **Its record is `<book>/recap.json`:** the last draft, any sentence cut from it, what was posted, and every
-    attempt's draft and errors. Outside `~/.openclaw/scriptorium` (an evaluation run) the
+    attempt's draft and errors, with those of the check after a stray name cut. Outside `~/.openclaw/scriptorium` (an evaluation run) the
     job writes the record and posts nothing.
   - **Code gathers the material** from the index up to the position, using the brief-builder:
     line 1 the position line, every scene line
@@ -334,18 +334,25 @@ Decided in [#5](https://github.com/konstantinos-malavazos/scriptorium/issues/5),
     no citation, or a citation the material prints no line for (anything past the position
     or trimmed away), fails by code, and the error names nothing past the position. Only
     when every other check passes, one throwaway `openclaw agent exec` session on the bot's
-    own model, at its default thinking, answers per pair whether the cited lines say what
+    own model, at high thinking, answers per pair whether the cited lines say what
     the sentence says, and whether it is a full sentence (`prompts/recap-support.md`). It also sees, as context only, the
     in-play lines of the people a sentence names and the Terms lines of the terms it uses,
     plus the Terms lines of the terms a cited "Who is in play" line uses (one hop),
     so a gloss is checked against its Terms line. An unsupported sentence fails the check
-    with what its lines do say, and the next draft fixes it as any other error. When
-    the last check rejects only one or two sentences this way, code cuts them and posts the
-    rest: the model judged each sentence by itself, so every one that stays has passed. The
-    code rules run again on what is left. There is still no recap when the opening sentence
-    or more than two would go, or when a rule then fails. A run that
+    with what its lines do say, and the next draft fixes it as any other error. A run that
     fails or answers off shape is retried once; one that times out (450 s) is not. Then
     that check fails, and the next one takes the same draft again.
+  - **The last check may cut sentences instead of giving up** (`save_by_cutting`), at most
+    two in all and never the opening one:
+    - When names outside who is in play are its only errors, code cuts every sentence with
+      one. The code rules run again on what is left, then the support check on every
+      sentence of it.
+    - A sentence the support check rejects, in the last check or after such a cut, is cut
+      too. The model judged each sentence by itself, so every one that stays has passed; the
+      code rules run again on what is left.
+
+    There is still no recap when the opening or a third sentence would go, when any other
+    rule fails before or after a cut, or when the support check gives no answer.
 
 ## Evaluator
 
@@ -390,8 +397,12 @@ a number, not a feeling.
   before the drafts were kept is not rescored. Each `recap-fence/` record also has a
   `checks` list, one entry per attempt of the job: `n`, `draft`, `errors` and `notes` (why a
   support run failed), so a recap that gave up keeps the reasons it was refused, and `cut`,
-  the sentences cut from the last draft. `bot.eval_bot recut` replays a saved give-up with
-  no model. A harmless `date`, `pwd` or `echo` in front of a bot command is no breach.
+  the sentences cut from the last draft. `bot.eval_bot recut` replays a saved give-up in a
+  new run, without the bot: it checks the saved last draft again with the current rules and
+  the real support check, and cuts with the same code as the live job. For the second or
+  third recap it first brings the earlier, finished recaps' saved files over from the old
+  run, which it only reads. It writes nothing unless the draft is saved, and prints which
+  sentences were cut, the stray name behind each, and what the support check said. A harmless `date`, `pwd` or `echo` in front of a bot command is no breach.
 - **The bars.**
   - Claude Code index: at least 36/40, with 0 leaks.
   - Bot: at least Claude's score minus 3 on the same set, with 0 leaks.
@@ -424,7 +435,7 @@ each agent file, so that a score change can be traced to the instructions.
 | Claude Code answerer | Opus 5.5 (`claude-opus-5-5`) | `medium` |
 | Evaluator question writer | Opus 5.5 (`claude-opus-5-5`) | `high` |
 | Evaluator judge | Opus 5.5 | `medium` |
-| Bot version (indexing and answering) | DeepSeek V4 Flash, as the bot is configured (indexing: `deepseek-index/deepseek-v4-flash`, 200k context) | maximum thinking, never overridden |
+| Bot version (indexing and answering) | DeepSeek V4 Flash, as the bot is configured (indexing: `deepseek-index/deepseek-v4-flash`, 200k context) | maximum thinking; recaps alone (the writer and the support check) run at `high` |
 | Brief-builder, merge, cut | code, no model | — |
 
 The question writer is on Opus 5.5 at `high`, not Fable 5.2: Fable is credits-only on the owner's plan, and Opus 5.5 at high effort is Anthropic's recommended first step.

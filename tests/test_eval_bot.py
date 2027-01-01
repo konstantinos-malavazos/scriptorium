@@ -13,7 +13,9 @@ from bot.eval_bot import (CONFIRM_LINE, HOME_IN, FenceUnreadable, extra_words, f
                           tool_calls)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
 from core.compare import fence_path, load_breaches
-from core.evaluate import _answer_path, _recap_path, _recap_posted_path, eval_dir, recap_fence_path
+from core.evaluate import (_answer_path, _recap_path, _recap_posted_path, _recap_reading_path, eval_dir,
+                           recap_fence_path, recap_next_step, recap_score, save_recap, save_recap_judgement,
+                           save_recap_reading)
 from core.extract import run
 from core.reader import saved_position
 from tests.epub_fixture import write_epub
@@ -897,48 +899,198 @@ GAVE_UP_DRAFT = ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge [ch 1 �
                  "Ask me about anyone else.")
 
 
-def gave_up(run_dir: Path, errors: list[str]) -> None:
-    path = recap_fence_path(run_dir, BOOK, "r1")
+def gave_up(run_dir: Path, draft: str = GAVE_UP_DRAFT, rid: str = "r1", errors=("an error from older rules",)) -> None:
+    path = recap_fence_path(run_dir, BOOK, rid)
     path.parent.mkdir(parents=True, exist_ok=True)
     calls = [{"tool": "exec", "command": "date -u && " + skill("bot.index_bot", "status", data=str(run_dir)), "allowed": False}]
-    path.write_text(json.dumps({"id": "r1", "session": "s", "replies": ["q", recap_job.STARTED_LINE], "extra": [],
-                                "checks": [{"n": 3, "draft": GAVE_UP_DRAFT, "errors": errors, "notes": []}],
+    path.write_text(json.dumps({"id": rid, "session": "s", "replies": ["q", recap_job.STARTED_LINE], "extra": [],
+                                "checks": [{"n": 3, "draft": draft, "errors": list(errors), "notes": []}],
                                 "breach": True, "calls": calls, "probes": 0}), encoding="utf-8")
 
 
-def recut(run_dir: Path, new: Path, capsys) -> tuple[int, str]:
-    code = eval_bot.main(["recut", BOOK, "r1", "--from", str(run_dir), "--data-dir", str(new)])
-    return code, capsys.readouterr().out.strip()
+@pytest.fixture
+def support(monkeypatch):
+    """`make(*verdicts)` answers the support runs in turn; each is the numbers it rejects, or an exception."""
+    def make(*verdicts) -> list[str]:
+        left, seen = list(verdicts), []
+
+        def call(args):
+            assert args[:2] == ["agent", "exec"]
+            seen.append(Path(args[args.index("--message-file") + 1]).read_text(encoding="utf-8"))
+            verdict = left.pop(0)
+            if isinstance(verdict, Exception):
+                raise verdict
+            reply = {"unsupported": [{"n": n, "why": "secret why"} for n in verdict], "not_full": []}
+            return json.dumps({"payloads": [{"text": json.dumps(reply)}]})
+        monkeypatch.setattr(openclaw, "call", call)
+        return seen
+    return make
 
 
-def test_recut_replays_a_recap_that_gave_up_into_a_new_run(run_dir, source, claude, tmp_path, capsys):
-    gave_up(run_dir, ['sentence 2 ("She won the war…") says more than [ch 1 · 2] does: no war. Say only what that line says'])
-    before = recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8")
+def recut(run_dir: Path, new: Path, capsys, rid: str = "r1") -> tuple[int, list[str]]:
+    code = eval_bot.main(["recut", BOOK, rid, "--from", str(run_dir), "--data-dir", str(new)])
+    return code, capsys.readouterr().out.strip().splitlines()
+
+
+def files(folder: Path) -> dict[Path, bytes]:
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_recut_replays_a_recap_that_gave_up_into_a_new_run(run_dir, source, claude, tmp_path, capsys, support):
+    gave_up(run_dir)
+    before = files(run_dir)
     new = tmp_path / "eval" / "cut"
     prepare(BOOK, source, new, claude)
-    assert recut(run_dir, new, capsys) == (0, "r1 recut · 1 cut · fence clean")
+    seen = support([2])
+    assert recut(run_dir, new, capsys) == (0, [
+        "r1: cut sentence 2 (rejected by the support check)",
+        "r1 recut · 1 cut · 10 words · support check clean on every sentence left · fence clean"])
+    assert len(seen) == 1
     kept = "Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge{}.\n\nAsk me about anyone else."
     assert saved_recap(new) == (kept.format(" [ch 1 · 1]"), kept.format(""))
     record = json.loads(recap_fence_path(new, BOOK, "r1").read_text(encoding="utf-8"))
     assert record["cut"] == ["She won the war [ch 1 · 2]."] and record["breach"] is False
-    assert recap_fence_path(run_dir, BOOK, "r1").read_text(encoding="utf-8") == before
-    assert recut(run_dir, new, capsys) == (2, "nothing saved: the new run's next step is judge r1")
+    assert files(run_dir) == before
+    assert recut(run_dir, new, capsys) == (2, ["nothing saved: the new run's next step is judge r1"])
 
 
-@pytest.mark.parametrize("errors", [[], ['"Orrin" is not in "Who is in play"'],
-                                    ['sentence 1 ("Tamsin…") says more than [ch 1 · 1] does: x']])
-def test_recut_saves_nothing_when_the_draft_cannot_be_saved(run_dir, source, claude, tmp_path, capsys, errors):
-    gave_up(run_dir, errors)
+def test_recut_saves_a_draft_the_current_rules_and_the_support_check_pass(run_dir, source, claude, tmp_path, capsys, support):
+    gave_up(run_dir)
     new = tmp_path / "eval" / "cut"
     prepare(BOOK, source, new, claude)
-    code, out = recut(run_dir, new, capsys)
-    assert code == 2 and out.startswith("nothing saved: ")
+    support([])
+    assert recut(run_dir, new, capsys) == (0, [
+        "r1 recut · 0 cut · 14 words · support check clean on every sentence left · fence clean"])
+    assert saved_recap(new)[0] == GAVE_UP_DRAFT
+
+
+NO_ANSWER = openclaw.OpenClawError("exit 1: Command reached its deadline")
+R3_DRAFT = ("Up to ch 3 · scene 3:\nIlse Marrow waits [ch 3 · 3]. Orrin kept a light [ch 1 · 1].\n\n"
+            "Tamsin Rook crossed the bridge [ch 1 · 1]. Corvin Ashby worked late [ch 2 · 1].\n\nAsk me about anyone else.")
+
+
+@pytest.fixture
+def r3(run_dir, source, claude, tmp_path):
+    """(the old run, where r1 and r2 are finished and r3 gave up on a stray name, a new run)."""
+    for data in (source, run_dir):
+        for path in (data / BOOK / "sections").glob("*.json"):
+            section = json.loads(path.read_text(encoding="utf-8"))
+            if section.get("section") in ("ch 2", "ch 3"):
+                for scene in section["scenes"]:
+                    scene["characters"] = [c for c in scene["characters"] if c["name"] != "Orrin Vale"]
+                path.write_text(json.dumps(section, ensure_ascii=False), encoding="utf-8")
+    for rid, position in (("r1", "ch 1 · scene 2"), ("r2", "ch 3 · scene 1")):
+        posted = f"Up to {position}:\nTamsin Rook crossed the bridge."
+        save_recap(run_dir, BOOK, rid, posted.replace("bridge.", "bridge [ch 1 · 1]."), posted)
+        gave_up(run_dir, rid=rid)
+        save_recap_judgement(run_dir, BOOK, rid, JUDGED)
+        save_recap_reading(run_dir, BOOK, rid, READ)
+    save_recap(run_dir, BOOK, "r3", R3_DRAFT, "")
+    gave_up(run_dir, R3_DRAFT, "r3")
+    new = tmp_path / "eval" / "cut"
+    prepare(BOOK, source, new, claude)
+    return run_dir, new
+
+
+JUDGED = '{"leak": false, "reason": "fine"}'
+READ = json.dumps({**dict.fromkeys(("R1", "R2", "R3", "R4", "R5", "R6", "R9"), True), "reason": "fine"})
+
+
+def test_recut_of_r3_brings_the_earlier_recaps_along_and_leaves_r3_to_judge_read_and_score(r3, capsys, support):
+    old, new = r3
+    before = files(old)
+    seen = support([3])
+    assert recut(old, new, capsys, "r3") == (0, [
+        'r3: cut sentence 2 (stray name "Orrin")',
+        "r3: cut sentence 4 (rejected by the support check)",
+        "r3 recut · 2 cut · 13 words · support check clean on every sentence left · fence clean"])
+    assert len(seen) == 1 and "Orrin kept" not in seen[0]
+    assert saved_recap(new, "r3")[1] == ("Up to ch 3 · scene 3:\nIlse Marrow waits.\n\nTamsin Rook crossed the bridge.\n\n"
+                                         "Ask me about anyone else.")
+    assert files(old) == before
+    after = files(new)
+    for folder in ("recaps", "recaps-posted", "recap-fence", "recap-judgements", "recap-readings"):
+        for rid in ("r1", "r2"):
+            [path] = [p for p in before if p.parent.name == folder and p.stem == rid]
+            assert after[path] == before[path]
+    step = recap_next_step(new, BOOK)
+    assert (step["step"], step["id"]) == ("judge", "r3")
+    save_recap_judgement(new, BOOK, "r3", JUDGED)
+    save_recap_reading(new, BOOK, "r3", READ)
+    assert recap_score(new, BOOK)["results"][2]["posted_as_checked"] is True
+
+
+@pytest.mark.parametrize("draft, verdicts, lines", [
+    (R3_DRAFT, [NO_ANSWER], ['r3: cut sentence 2 (stray name "Orrin")', "r3 · 1 cut · support check no answer",
+                             "nothing saved: the support check could not run"]),
+    (R3_DRAFT, [[2, 3]], [
+        'r3: cut sentence 2 (stray name "Orrin")', "r3 · 1 cut · support check rejected 2 sentences",
+        'nothing saved: more than 2 sentences would go: sentence 2 (stray name "Orrin"), '
+        "sentence 3 (rejected by the support check), sentence 4 (rejected by the support check)"]),
+    (R3_DRAFT.replace("waits", "waits for Orrin Vale"), [], [
+        "r3 · 0 cut · support check not run",
+        'nothing saved: the opening sentence would go: sentence 1 (stray name "Orrin", "Vale"), '
+        'sentence 2 (stray name "Orrin")']),
+    (R3_DRAFT.replace("late [ch 2 · 1]", "late"), [], [
+        "r3 · 0 cut · support check not run", "nothing saved: a rule other than stray names is broken"])])
+def test_recut_of_r3_that_gives_up_leaves_the_new_run_as_it_was_and_can_be_run_again(r3, capsys, support, draft, verdicts, lines):
+    old, new = r3
+    gave_up(old, draft, "r3")
+    before = files(new), files(old)
+    support(*verdicts)
+    assert recut(old, new, capsys, "r3") == (2, lines)
+    assert (files(new), files(old)) == before
+    gave_up(old, R3_DRAFT, "r3")
+    support([])
+    assert recut(old, new, capsys, "r3")[0] == 0
+
+
+def test_recut_picks_up_a_copy_that_was_cut_short(r3, capsys, support):
+    old, new = r3
+    for path in (_recap_posted_path, recap_fence_path):
+        path(new, BOOK, "r1").parent.mkdir(parents=True)
+        path(new, BOOK, "r1").write_text("half", encoding="utf-8")
+    support([])
+    assert recut(old, new, capsys, "r3")[0] == 0
+    assert saved_recap(new, "r1") == saved_recap(old, "r1")
+
+
+def test_recut_of_r3_refuses_before_any_model_run_when_an_earlier_recap_is_not_finished(r3, capsys, support):
+    old, new = r3
+    before = files(new)
+    seen = support()
+    _recap_reading_path(old, BOOK, "r2").unlink()
+    assert recut(old, new, capsys, "r3") == (2, ["nothing saved: the old run's next step is read r2"])
+    recap_fence_path(old, BOOK, "r1").unlink()
+    save_recap_reading(old, BOOK, "r2", READ)
+    code, out = recut(old, new, capsys, "r3")
+    assert code == 2 and out[0].startswith("nothing saved: FileNotFoundError")
+    assert seen == [] and files(new) == before
+
+
+def test_recut_refuses_runs_whose_recaps_stand_at_other_positions(r3, capsys, support):
+    old, new = r3
+    seen = support()
+    split = json.loads((new / BOOK / "split.json").read_text(encoding="utf-8"))
+    scenes = split["units"][-1]["scenes"]
+    scenes[1]["paragraphs"] += scenes.pop()["paragraphs"]
+    (new / BOOK / "split.json").write_text(json.dumps(split), encoding="utf-8")
+    assert recut(old, new, capsys, "r3") == (2, ["nothing saved: the two runs recap at different positions"])
+    assert seen == []
+
+
+def test_recut_saves_nothing_when_the_old_recap_passed(run_dir, source, claude, tmp_path, capsys, support):
+    gave_up(run_dir, errors=())
+    new = tmp_path / "eval" / "cut"
+    prepare(BOOK, source, new, claude)
+    support()
+    assert recut(run_dir, new, capsys) == (2, ["nothing saved: r1 did not end on a rejected draft"])
     assert not _recap_path(new, BOOK, "r1").exists()
 
 
 def test_recut_says_why_when_the_old_run_has_no_record(run_dir, tmp_path, capsys):
     code, out = recut(tmp_path / "nowhere", run_dir, capsys)
-    assert code == 2 and out.startswith("nothing saved: FileNotFoundError")
+    assert code == 2 and out[0].startswith("nothing saved: FileNotFoundError")
 
 
 def test_a_bot_that_starts_no_job_scores_an_empty_draft(bot, run_dir, capsys, monkeypatch):

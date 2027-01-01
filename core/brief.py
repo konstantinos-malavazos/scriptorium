@@ -261,8 +261,12 @@ def _word_pattern(word: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])")
 
 
-def stray_names(draft: str, key: list[dict], characters: list[dict], material: str) -> list[str]:
-    """The names of the `characters` outside `key` that `draft` names, in order of first use.
+def stray_names(draft: str, key: list[dict], characters: list[dict], material: str) -> list[tuple[str, str]]:
+    """The `characters` outside `key` that `draft` names, as (word, name) pairs.
+
+    `word` is the name word as it stands in `draft`, `name` the person's main name. There is
+    one pair per distinct word, in order of first use, so a person named by several words
+    comes back once for each, and a word two of them share comes back once for each of them.
 
     Only named entries count (starting with a capital letter; "the ecclesiarch" is a role).
     A name word is a capitalised word of the entry's name or aka, matched case-sensitively as
@@ -278,16 +282,14 @@ def stray_names(draft: str, key: list[dict], characters: list[dict], material: s
     in_play = {c["name"] for c in key}
     taken = {w for c in key for w in words(c)}
     taken |= {w for term in listed_terms(material) for w in _NAME_WORD.findall(term)}
-    found: list[tuple[int, str]] = []
+    found: list[tuple[int, str, str]] = []
     for c in characters:
         if c["name"] in in_play or not c["name"][:1].isupper():
             continue
-        starts = [m.start() for w in set(words(c))
+        found += [(m.start(), c["name"], w) for w in set(words(c))
                   if w[:1].isupper() and w not in taken and not _word_pattern(w.lower()).search(material)
                   if (m := _word_pattern(w).search(draft))]
-        if starts:
-            found.append((min(starts), c["name"]))
-    return [name for _, name in sorted(found)]
+    return [(word, name) for _, name, word in sorted(found)]
 
 
 def _content_words(text: str) -> set[str]:

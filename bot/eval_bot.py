@@ -29,10 +29,13 @@ so a recap the bot wrote itself never scores as checked. The fence record goes t
 eval/recap-fence/, with both `replies`, the `extra` words to read by hand, and `checks`: each
 attempt's draft, errors and notes. Exit codes as ask.
 
-recut (inside the gateway container, as recheck) replays a recap that gave up, with no bot and no
-model: it takes the last checked draft and its errors from the --from run's fence record, cuts the
-rejected sentences as bot.recap does, fences that run's calls again, and saves both as the current
-recap step of the new run, to be judged there. Exit codes: 0 saved; 2 nothing saved, the last line says why.
+recut (inside the gateway container, as recheck) replays a recap that gave up, with no bot: it takes the last draft from the --from run's fence record, checks it again with today's rules
+and the real support check, and cuts sentences as bot.recap does. Only when that gives a text that may be
+posted does it write to the new run: the saved files of the earlier recaps the new run lacks (they must be
+finished in the --from run, which is only read), then this recap with that run's calls fenced again, to be
+judged next. It prints each sentence cut by its number in the old draft with the stray name that caused it,
+never the sentence, then how many were cut and what the support check said.
+Exit codes: 0 saved; 2 nothing saved, the last line says why.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
@@ -66,12 +69,15 @@ from bot import discuss, openclaw, recap
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, USAGE_LINE, data_dir
 from bot.index_bot import STATUS_FILE, _resume
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, THREADS_FILE, UNKNOWN_BOOK_LINE, book_name, read_threads, thread_for, thread_name
+from core.brief import recap_words
 from core.compare import fence_path
-from core.cut import parse_position, strip_citations
+from core.cut import parse_position
 from core.epub import read_epub
-from core.evaluate import eval_dir, next_step, recap_fence_path, recap_next_step, save_answer, save_recap
+from core.evaluate import (_recap_judgement_path, _recap_path, _recap_posted_path, _recap_reading_path, eval_dir, next_step,
+                           recap_fence_path, recap_next_step, recap_positions, save_answer, save_recap)
 from core.extract import _write_text
 from core.split import SplitNotApproved, load_approved
+from core.support import rejected_sentences
 
 LIVE_DATA = recap.LIVE_DATA
 PINNED_CLONE = "~/.openclaw/tools/scriptorium"
@@ -571,10 +577,37 @@ def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -
                            "checks": record["checks"]})
 
 
+def _earlier_recaps(run_dir: Path, book: str, rid: str, source: Path) -> list[tuple[Path, Path]]:
+    """(from, to) for each saved file of the recaps before `rid` that the new run does not have, each
+    recap's draft last: it is what marks the recap done. A recap that failed the cut check has no judgement
+    or reading."""
+    copies = []
+    for earlier in (f"r{i}" for i in range(1, int(rid[1:]))):
+        if _recap_path(run_dir, book, earlier).exists():
+            continue
+        for path, needed in ((_recap_judgement_path, False), (_recap_reading_path, False), (recap_fence_path, True),
+                             (_recap_posted_path, True), (_recap_path, True)):
+            saved = path(source, book, earlier)
+            if saved.exists():
+                copies.append((saved, path(run_dir, book, earlier)))
+            elif needed:
+                raise FileNotFoundError(f"the old run has no {saved}")
+    return copies
+
+
+def _support_result(checked: recap.Checked) -> str:
+    if checked.support_failed:
+        return "no answer"
+    if not checked.judged:
+        return "not run"
+    n = len(rejected_sentences(checked.errors) or [])
+    return f"rejected {n} sentence{'s' if n != 1 else ''}" if n else "clean"
+
+
 def recut(run_dir: Path, book: str, rid: str, source: Path) -> int:
     old = json.loads(recap_fence_path(source, book, rid).read_text(encoding="utf-8"))
     step = recap_next_step(run_dir, book)
-    if (step["step"], step.get("id")) != ("ask", rid):
+    if step["step"] != "ask" or step["id"] > rid:
         print(f"nothing saved: the new run's next step is {step['step']} {step.get('id', '')}".rstrip())
         return 2
     last = old["checks"][-1] if old["checks"] else {"draft": "", "errors": []}
@@ -582,16 +615,32 @@ def recut(run_dir: Path, book: str, rid: str, source: Path) -> int:
         print(f"nothing saved: {rid} did not end on a rejected draft")
         return 2
     approved = load_approved(run_dir, book)
-    saved = recap.cut_rejected(last["draft"], last["errors"],
-                               recap.gather(run_dir, book, parse_position(approved, step["position"])))
-    if saved is None:
-        print(f"nothing saved: the rejected draft of {rid} cannot be saved by cutting")
+    positions = recap_positions(approved)
+    if positions != recap_positions(load_approved(source, book)):
+        print("nothing saved: the two runs recap at different positions")
         return 2
-    draft, cut = saved
+    before = recap_next_step(source, book)
+    if before.get("id", rid) < rid:
+        print(f"nothing saved: the old run's next step is {before['step']} {before['id']}")
+        return 2
+    copies = _earlier_recaps(run_dir, book, rid, source)
     calls = fence_calls([{k: v for k, v in c.items() if k not in ("allowed", "probe")} for c in old["calls"]], source)
-    save_recap(run_dir, book, rid, draft, strip_citations(draft).strip())
-    breach = _write_fence(recap_fence_path(run_dir, book, rid), {**old, "extra": old.get("extra", []), "cut": cut}, calls)
-    print(f"{rid} recut · {len(cut)} cut · fence {'breach' if breach else 'clean'}")
+    material = recap.gather(run_dir, book, parse_position(approved, positions[int(rid[1:]) - 1]))
+    result = recap.save_by_cutting(last["draft"], recap.check(last["draft"], material), material)
+    for sentence in result.cut:
+        print(f"{rid}: cut {sentence.reason()}")
+    if result.posted is None:
+        print(f"{rid} · {len(result.cut)} cut · support check {_support_result(result.checked)}")
+        print(f"nothing saved: {result.why}")
+        return 2
+    for saved, copy in copies:
+        _write_text(copy, saved.read_bytes().decode("utf-8"))
+    # As with the copies, the draft marks the recap done, so it is saved last.
+    breach = _write_fence(recap_fence_path(run_dir, book, rid),
+                          {**old, "extra": old.get("extra", []), "cut": [c.sentence for c in result.cut]}, calls)
+    save_recap(run_dir, book, rid, result.draft, result.posted)
+    print(f"{rid} recut · {len(result.cut)} cut · {recap_words(result.posted)} words · support check clean on every"
+          f" sentence left · fence {'breach' if breach else 'clean'}")
     return 0
 
 
