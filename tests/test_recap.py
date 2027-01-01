@@ -77,9 +77,15 @@ def models(monkeypatch):
 def job(data, at: Position = AT) -> tuple[int, dict]:
     """Run the job in this process, from the record `start` leaves."""
     recap._save(data, BOOK, {"state": "writing", "position": {"order": at.order, "scene": at.scene},
-                             "draft": "", "cut": [], "posted": "", "checks": []})
+                             "draft": "", "cut": [], "clarity": [], "posted": "", "checks": []})
     code = recap.run(data, BOOK)
-    return code, recap.read_record(data, BOOK)
+    return code, saved_record(data)
+
+
+def saved_record(data) -> dict:
+    record = recap.read_record(data, BOOK)
+    assert record is not None
+    return record
 
 
 # --- what gets posted ---
@@ -133,44 +139,61 @@ def test_a_sentence_the_last_check_rejects_is_cut_and_the_rest_is_posted(data, m
 
 
 def test_a_paragraph_left_empty_by_the_cut_goes_too(data, models):
-    fake = models([THREE] * 3, [verdict(2, not_full=[3])] * 3)
+    fake = models([THREE] * 3, [verdict(2, 3)] * 3)
     assert job(data)[0] == 0
     assert fake.posts[0][1] == ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge.\n\n"
                                 "Ask me about anyone else.")
 
 
+def test_a_half_sentence_is_not_cut_and_is_recorded_under_its_number_in_the_posted_draft(data, models):
+    fake = models([THREE] * 3, [verdict(2, not_full=[2, 3])] * 3)
+    code, record = job(data)
+    assert code == 0 and "She won" not in fake.posts[0][1] and "She waits on the far bank." in fake.posts[0][1]
+    assert record["cut"] == ["She won [ch 1 · 1]."]
+    [left] = record["clarity"]
+    assert left.startswith('sentence 2 ("She waits on the far bank') and "is not a full sentence" in left
+
+
+def test_a_cut_that_leaves_a_book_term_unexplained_still_posts(data, models):
+    draft = THREE.replace("She won", "She carries quillfeather — a thing from ch 1 —").replace(
+        "far bank", "far bank with quillfeather")
+    fake = models([draft] * 3, [verdict(2)] * 3)
+    code, record = job(data)
+    assert code == 0 and "far bank with quillfeather" in fake.posts[0][1] and "carries" not in fake.posts[0][1]
+    [left] = record["clarity"]
+    assert left.startswith('"quillfeather" is a book term')
+
+
 @pytest.mark.parametrize("draft, rejects", [
     (THREE, verdict(1)),
-    (THREE.replace("She won [ch 1 · 1].", "She won [ch 1 · 1]. She slept [ch 1 · 1]. She ate [ch 1 · 1]."), verdict(2, 3, 4)),
-    # The cut would take the only explanation of a book term with it.
-    (THREE.replace("She won", "She carries quillfeather — a thing from ch 1 —").replace("far bank", "far bank with quillfeather"),
-     verdict(2))])
+    (THREE, verdict(1, not_full=[2])),
+    (THREE.replace("She won [ch 1 · 1].", "She won [ch 1 · 1]. She slept [ch 1 · 1]. She ate [ch 1 · 1]."), verdict(2, 3, 4))])
 def test_a_draft_that_a_cut_cannot_save_still_gives_up(data, models, draft, rejects):
     fake = models([draft] * 3, [rejects] * 3)
     code, record = job(data)
     assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
-    assert record["state"] == "gave_up" and record["cut"] == []
+    assert (record["state"], record["draft"], record["cut"], record["clarity"]) == ("gave_up", draft, [], [])
 
 
-def test_only_errors_the_support_model_gave_lead_to_a_cut_of_what_it_rejects(data, models):
-    fake = models()
-    material = recap.gather(data, BOOK, AT)
-    by_rules = recap.check(UNCITED, material)
-    assert by_rules.errors and recap.save_by_cutting(UNCITED, by_rules, material).posted is None
-    rejected_by_model = 'sentence 2 ("She won…") says more than [ch 1 · 1] does: x'
-    checked = recap.Checked(POSTED, [rejected_by_model], judged=True)
-    assert recap.save_by_cutting(THREE, checked, material).posted is not None
-    for bad in (recap.Checked(POSTED, [rejected_by_model]), recap.Checked(POSTED, []),
-                recap.Checked(POSTED, [rejected_by_model, *by_rules.errors], judged=True),
-                recap.Checked(POSTED, [recap.SUPPORT_FAILED_LINE], support_failed=True)):
-        assert recap.save_by_cutting(THREE, bad, material).posted is None
-    assert fake.judged == []
+def test_the_safety_rules_run_again_on_what_a_cut_leaves(data, models, monkeypatch):
+    monkeypatch.setattr(recap, "hedges", lambda text: [] if "She won" in text else ["a hint"])
+    fake = models([THREE] * 3, [verdict(2)] * 3)
+    code, record = job(data)
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert (record["state"], record["draft"], record["cut"]) == ("gave_up", THREE, [])
 
 
-# At this place Orrin Vale is known but not in play.
+# --- safety withholds a recap, clarity never does ---
+
+# At this place Orrin Vale is known but not in play, so each word of his name is a clarity error.
 STRAY_AT = Position(1, 2)
-STRAY = ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge [ch 1 · 1]. Orrin watched her [ch 1 · 1].\n\n"
-         "She slept [ch 1 · 2]. She woke [ch 1 · 2].\n\nAsk me about anyone else.")
+CLEAR = ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge [ch 1 · 1]. A man watched her [ch 1 · 1].\n\n"
+         "She slept [ch 1 · 2].\n\nAsk me about anyone else.")
+ONE = CLEAR.replace("A man", "Orrin")
+ONE_LATER = ONE.replace("slept", "rested")
+TWO = CLEAR.replace("A man", "Orrin Vale")
+UNSAFE = CLEAR.replace("She slept [ch 1 · 2].", "She slept.")
+USED_TOOL = {"payloads": [{"text": CLEAR}], "toolSummary": {"calls": 1, "tools": ["exec"]}}
 
 
 def stray_job(data) -> tuple[int, dict]:
@@ -178,72 +201,153 @@ def stray_job(data) -> tuple[int, dict]:
     return job(data, STRAY_AT)
 
 
-def test_a_sentence_with_a_stray_name_is_cut_on_the_last_check_and_the_rest_is_checked_then_posted(data, models):
-    fake = models([STRAY] * 3, [SUPPORTED])
+def posted_text(draft: str) -> str:
+    return draft.replace(" [ch 1 · 1]", "").replace(" [ch 1 · 2]", "")
+
+
+def test_a_clean_draft_after_an_unclear_one_posts_at_once(data, models):
+    fake = models([ONE, CLEAR], [SUPPORTED] * 2)
     code, record = stray_job(data)
-    assert code == 0
-    assert [text for _, text in fake.posts] == ["Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge.\n\n"
-                                                "She slept. She woke.\n\nAsk me about anyone else."]
-    assert len(fake.written) == 3 and '"Orrin" (Orrin Vale) is not in "Who is in play"' in fake.written[2]
-    [judged] = fake.judged
-    assert "Orrin watched" not in judged
-    assert all(f"sentence: {s}" in judged for s in ("Tamsin Rook crossed the bridge [ch 1 · 1].",
-                                                    "She slept [ch 1 · 2].", "She woke [ch 1 · 2]."))
-    assert record["cut"] == ["Orrin watched her [ch 1 · 1]."] and "Orrin" not in record["draft"]
-    assert record["checks"][-1]["draft"] == STRAY
-    assert record["checks"][-1]["after_cut"] == {"errors": [], "notes": []}
+    assert code == 0 and fake.posts == [(f"channel:{THREAD}", posted_text(CLEAR))]
+    assert ONE in fake.written[1] and '"Orrin" (Orrin Vale) is not in "Who is in play"' in fake.written[1]
+    assert (record["draft"], record["clarity"], record["cut"]) == (CLEAR, [], [])
 
 
-def test_a_sentence_the_support_check_rejects_after_a_stray_name_cut_is_cut_too(data, models):
-    # The check numbers the sentences that are left, so its 2 is "She slept".
-    fake = models([STRAY] * 3, [verdict(2)])
+@pytest.mark.parametrize("drafts, verdicts, best", [
+    # A safe draft, then two worse ones.
+    ([ONE, UNSAFE, TWO], [SUPPORTED] * 2, ONE),
+    ([ONE, CLEAR, CLEAR], [SUPPORTED, verdict(2), verdict(1)], ONE),
+    # A third draft that a cut could save does not replace a safe one.
+    ([TWO, UNSAFE, CLEAR], [SUPPORTED, verdict(2)], TWO),
+    # Three unclear drafts: the clearest, and the newest on a tie.
+    ([TWO, ONE, TWO], [SUPPORTED] * 3, ONE),
+    ([ONE, TWO, ONE_LATER], [SUPPORTED] * 3, ONE_LATER),
+    ([ONE, ONE_LATER, ONE], [SUPPORTED, SUPPORTED, verdict(3)], ONE_LATER),
+    # A half sentence counts as one error.
+    ([TWO, CLEAR, TWO], [SUPPORTED, verdict(not_full=[1]), SUPPORTED], CLEAR),
+    # A third run that gives no draft that may be used.
+    ([ONE, UNSAFE, USED_TOOL], [SUPPORTED], ONE),
+    ([ONE, UNSAFE, ""], [SUPPORTED], ONE),
+    ([ONE, UNSAFE, BROKEN], [SUPPORTED], ONE),
+    ([ONE, USED_TOOL, USED_TOOL], [SUPPORTED], ONE),
+    # The support check answers for the first draft only.
+    ([ONE, CLEAR], [SUPPORTED, DEADLINE, DEADLINE], ONE)])
+def test_without_a_clean_draft_the_clearest_safe_one_posts(data, models, drafts, verdicts, best):
+    fake = models(drafts, verdicts)
     code, record = stray_job(data)
-    assert code == 0 and len(fake.judged) == 1
-    assert fake.posts[0][1] == ("Up to ch 1 · scene 2:\nTamsin Rook crossed the bridge.\n\nShe woke.\n\n"
-                                "Ask me about anyone else.")
-    assert record["cut"] == ["Orrin watched her [ch 1 · 1].", "She slept [ch 1 · 2]."]
+    assert code == 0 and fake.posts == [(f"channel:{THREAD}", posted_text(best))]
+    assert fake.drafts == [] and fake.verdicts == [] and len(record["checks"]) == 3
+    assert (record["state"], record["draft"], record["cut"]) == ("posted", best, [])
+    chosen = [c for c in record["checks"] if c["draft"] == best and c["errors"] == record["clarity"]]
+    assert chosen and record["clarity"]
 
 
-def test_a_name_broken_over_two_sentences_takes_both(data, models):
-    draft = STRAY.replace("Orrin watched her [ch 1 · 1].", "She saw Orrin [ch 1 · 1]. Vale’s lamp was lit [ch 1 · 1].")
-    fake = models([draft] * 3, [SUPPORTED])
+@pytest.mark.parametrize("unclear", [
+    TWO, CLEAR.replace("slept", "slept with quillfeather"), CLEAR.replace("slept", "slept" + " well" * 400)])
+def test_every_clarity_problem_found_by_code_still_gets_the_support_check_and_posts(data, models, unclear):
+    fake = models([unclear] * 3, [SUPPORTED] * 3)
     code, record = stray_job(data)
-    assert code == 0 and "Orrin" not in fake.posts[0][1] and "Vale" not in fake.posts[0][1]
-    assert len(record["cut"]) == 2
+    assert code == 0 and len(fake.judged) == 3 and record["clarity"]
+    assert "".join(text for _, text in fake.posts).replace("\n", "") == posted_text(unclear).replace("\n", "")
 
 
-@pytest.mark.parametrize("verdicts", [[BROKEN, BROKEN], ["no json here", BROKEN], [DEADLINE]])
-def test_no_answer_from_the_support_check_after_a_stray_name_cut_posts_nothing(data, models, verdicts):
-    fake = models([STRAY] * 3, verdicts)
+def test_an_unclear_draft_has_its_unsupported_sentence_cut_too(data, models):
+    fake = models([ONE] * 3, [verdict(3)] * 3)
     code, record = stray_job(data)
-    assert code == 1 and fake.verdicts == []
-    assert fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
-    assert (record["state"], record["cut"], record["draft"]) == ("gave_up", [], STRAY)
-    assert record["checks"][-1]["after_cut"]["errors"] == [recap.SUPPORT_FAILED_LINE]
+    assert code == 0 and "She slept" not in fake.posts[0][1] and "Orrin watched her." in fake.posts[0][1]
+    assert record["cut"] == ["She slept [ch 1 · 2]."] and len(record["clarity"]) == 1
 
 
-@pytest.mark.parametrize("draft, verdicts", [
-    # The name is in the opening.
-    (STRAY.replace("crossed the bridge", "crossed the bridge with Orrin"), []),
-    # Three sentences hold one.
-    (STRAY.replace("She slept", "Vale slept").replace("She woke", "Orrin woke"), []),
-    # The support check's rejections take the count over two.
-    (STRAY, [verdict(2, 3)]),
-    (STRAY.replace("She slept", "Vale slept"), [verdict(2)]),
-    # The support check rejects the opening.
-    (STRAY, [verdict(1)]),
-    # Another rule is broken: a sentence with no citation, then the word cap.
-    (STRAY.replace("She slept [ch 1 · 2].", "She slept."), []),
-    (STRAY.replace("She slept", "She slept" + " well" * 400), []),
-    # The cut takes the only explanation of a book term.
-    (STRAY.replace("Orrin watched her", "Orrin has quillfeather — a thing from ch 1 —").replace(
-        "She woke", "She woke with quillfeather"), [])])
-def test_a_stray_name_draft_that_a_cut_cannot_save_gives_up(data, models, draft, verdicts):
-    fake = models([draft] * 3, verdicts)
+@pytest.mark.parametrize("drafts, verdicts", [
+    # Never answered, on a clean draft and on an unclear one.
+    ([CLEAR], [DEADLINE] * 3), ([ONE], [BROKEN, "no json here"] * 3),
+    # A wrong first line, whatever else is right.
+    (["Here it is.\n" + CLEAR] * 3, []), ([CLEAR.replace("scene 2:", "scene 1:")] * 3, []),
+    ([ONE.replace("Up to ch 1", "Tamsin died. Up to ch 1")] * 3, []),
+    # Another safety error beside a clarity one.
+    ([UNSAFE.replace("A man", "Orrin")] * 3, []),
+    # The last run gave no draft, and no earlier one was safe.
+    ([UNSAFE, UNSAFE, USED_TOOL], [])])
+def test_a_job_without_a_safe_draft_gives_up(data, models, drafts, verdicts):
+    fake = models(drafts, verdicts)
     code, record = stray_job(data)
-    assert code == 1 and len(fake.judged) == len(verdicts)
-    assert fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
-    assert (record["state"], record["cut"], record["draft"]) == ("gave_up", [], draft)
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert fake.verdicts == [] and len(record["checks"]) == 3
+    assert (record["state"], record["cut"], record["clarity"]) == ("gave_up", [], [])
+
+
+# --- the decision on a last draft, and the kinds of problem ---
+
+def decided(data, models, draft: str, *verdicts, at: Position = STRAY_AT) -> recap.Decision:
+    models(verdicts=verdicts)
+    material = recap.gather(data, BOOK, at)
+    return recap.decide(recap.check(draft, material), material)
+
+
+def test_the_decision_on_a_last_draft_says_what_was_cut_and_what_kinds_of_problem_it_had(data, models):
+    def told(d: recap.Decision):
+        return d.posts, [c.n for c in d.cut], recap.kinds(d.safety), recap.kinds(d.clarity)
+    assert told(decided(data, models, CLEAR, SUPPORTED)) == (True, [], [], [])
+    assert told(decided(data, models, TWO, verdict(not_full=[1]))) == (True, [], [], ["stray name", "half sentence"])
+    saved = decided(data, models, ONE, verdict(3))
+    assert told(saved) == (True, [3], ["unsupported"], ["stray name"])
+    assert saved.draft == ONE.replace("She slept [ch 1 · 2].\n\n", "") and saved.posted == posted_text(saved.draft)
+    lost = decided(data, models, ONE, verdict(1))
+    assert told(lost) == (False, [], ["unsupported"], ["stray name"])
+    assert (lost.draft, lost.posted) == (ONE, None) and lost.why and "crossed" not in lost.why
+    assert told(decided(data, models, ONE, DEADLINE)) == (False, [], ["no support answer"], ["stray name"])
+    assert told(decided(data, models, UNSAFE)) == (False, [], ["no citation"], [])
+
+
+@pytest.mark.parametrize("old, new, kinds", [
+    ("Up to", "Now up to", ["wrong first line"]),
+    ("[ch 1 · 2]", "[nowhere]", ["unknown citation", "citation not printed"]),
+    ("[ch 1 · 2]", "[ch 2 · 1]", ["citation past the reader", "citation not printed"]),
+    (" [ch 1 · 2]", "", ["no citation"]),
+    ("She slept", "She isn't named", ["hint"]),
+    # Whole only in the text the thread would get.
+    ("She slept", "She has not  yet slept", ["hint"]),
+    ("She slept", "She has not [ch 1 · 2] yet slept", ["hint"]),
+    ("She slept", "She [slept", ["bracket"]),
+    (CLEAR, "Up to ch 1 · scene 2:\n[ch 1 · 1]", ["no sentence"])])
+def test_each_safety_rule_has_its_kind_and_stops_the_draft_before_the_support_check(data, models, old, new, kinds):
+    fake = models()
+    checked = recap.check(CLEAR.replace(old, new), recap.gather(data, BOOK, STRAY_AT))
+    assert (recap.kinds(checked.safety), checked.clarity, checked.judged) == (kinds, [], False)
+    assert fake.judged == []
+
+
+@pytest.mark.parametrize("old, new, kind", [
+    ("A man", "Orrin", "stray name"), ("slept", "slept with quillfeather", "book term"),
+    ("slept", "slept" + " well" * 400, "too long")])
+def test_each_clarity_rule_has_its_kind(data, models, old, new, kind):
+    models(verdicts=[SUPPORTED])
+    checked = recap.check(CLEAR.replace(old, new), recap.gather(data, BOOK, STRAY_AT))
+    assert (checked.safety, recap.kinds(checked.clarity), checked.judged) == ([], [kind], True)
+
+
+def test_an_error_of_an_unknown_kind_counts_as_safety(data, models, monkeypatch):
+    monkeypatch.setattr(recap, "check_answer", lambda *args: ["a rule nobody has named yet"])
+    fake = models([CLEAR] * 3, [])
+    code, record = stray_job(data)
+    assert code == 1 and record["state"] == "gave_up" and fake.judged == []
+    checked = recap.check(CLEAR, recap.gather(data, BOOK, STRAY_AT))
+    assert recap.kinds(checked.safety) == ["other"]
+    assert not {kind for _, kind in recap.CORE_KINDS} & recap.CLARITY_KINDS
+
+
+def test_only_a_judged_draft_whose_safety_errors_are_all_the_support_checks_can_post(data, models):
+    fake = models()
+    material = recap.gather(data, BOOK, AT)
+    rejected_by_model = recap.Problem("unsupported", 'sentence 2 ("She won…") says more than [ch 1 · 1] does: x')
+    assert recap.decide(recap.Checked(THREE, "", [rejected_by_model], judged=True), material).posts
+    for problems, judged in (([rejected_by_model], False), ([], False),
+                             ([rejected_by_model, recap.Problem("no citation", "x")], True),
+                             ([recap.Problem("unsupported", "no number in it")], True),
+                             ([rejected_by_model, recap.Problem("unsupported", "no number in it")], True),
+                             ([recap.Problem("no support answer", recap.SUPPORT_FAILED_LINE)], False)):
+        assert not recap.decide(recap.Checked(THREE, "", problems, judged=judged), material).posts
+    assert fake.judged == []
 
 
 def test_after_three_rejected_drafts_the_thread_gets_the_give_up_line_and_no_draft(data, models):
@@ -260,8 +364,8 @@ def test_a_writer_that_fails_or_uses_a_tool_never_gets_its_draft_checked_or_post
     fake = models([draft] * 3, [])
     code, record = job(data)
     assert code == 1 and fake.judged == []
-    assert fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
-    assert record["state"] == "failed" and record["draft"] == ""
+    assert fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert record["state"] == "gave_up" and record["draft"] == ""
     assert len(record["checks"]) == 3 and all(c["errors"] for c in record["checks"])
 
 
@@ -272,13 +376,6 @@ def test_a_support_check_that_cannot_run_fails_closed_and_rechecks_the_same_draf
     assert [c["errors"] for c in record["checks"]] == [[recap.SUPPORT_FAILED_LINE]] * 2 + [[]]
     assert record["checks"][0]["notes"] == ["the support run failed: exit 1: stub",
                                             "the support run's reply was not readable"]
-
-
-def test_a_support_check_that_never_runs_posts_no_recap(data, models):
-    fake = models([DRAFT], [DEADLINE] * 3)
-    code, record = job(data)
-    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
-    assert record["state"] == "failed"
 
 
 def test_a_recap_is_not_posted_once_the_reader_moved(data, models, monkeypatch):
@@ -304,7 +401,7 @@ def test_a_job_that_breaks_tells_the_thread_and_raises(data, models, monkeypatch
     with pytest.raises(OSError):
         job(data)
     assert fake.posts == [(f"channel:{THREAD}", recap.FAILED_LINE)]
-    assert recap.read_record(data, BOOK)["state"] == "failed"
+    assert saved_record(data)["state"] == "failed"
 
 
 def test_a_post_that_fails_is_recorded_as_failed(data, models, monkeypatch):
@@ -317,7 +414,7 @@ def test_a_post_that_fails_is_recorded_as_failed(data, models, monkeypatch):
     monkeypatch.setattr(openclaw, "call", call)
     with pytest.raises(openclaw.OpenClawError):
         job(data)
-    record = recap.read_record(data, BOOK)
+    record = saved_record(data)
     assert (record["state"], record["posted"]) == ("failed", "")
 
 
@@ -358,12 +455,21 @@ def test_both_runs_are_throwaway_sessions_on_the_bots_model_in_an_empty_folder(d
     assert "Tamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1]." in judged
 
 
-# --- the check's own rules: none of these reaches the support model ---
+# --- the check's own rules ---
 
 def rejected(data, models, draft: str, at: Position = AT) -> list[str]:
+    """The errors of a draft the support model is never asked about."""
     fake = models()
     checked = recap.check(draft, recap.gather(data, BOOK, at))
-    assert fake.judged == []
+    assert fake.judged == [] and checked.safety
+    return checked.errors
+
+
+def unclear(data, models, draft: str, at: Position = AT) -> list[str]:
+    """The errors of a draft whose only problems are its clarity."""
+    models(verdicts=[SUPPORTED])
+    checked = recap.check(draft, recap.gather(data, BOOK, at))
+    assert checked.judged and not checked.safety
     return checked.errors
 
 
@@ -391,7 +497,7 @@ def test_a_bracket_left_after_the_citations_go_is_rejected(data, models, stray):
 def test_a_name_outside_who_is_in_play_is_rejected(data, models):
     # Orrin Vale is known at ch 1 · scene 2, but not in play.
     draft = "Up to ch 1 · scene 2:\nTamsin Rook crosses the bridge while Orrin Vale watches [ch 1 · 1].\n"
-    errors = rejected(data, models, draft, Position(1, 2))
+    errors = unclear(data, models, draft, Position(1, 2))
     assert [e.partition(" is not in ")[0] for e in errors] == ['"Orrin" (Orrin Vale)', '"Vale" (Orrin Vale)']
     assert all('is not in "Who is in play": leave them out' in e for e in errors)
 
@@ -399,7 +505,7 @@ def test_a_name_outside_who_is_in_play_is_rejected(data, models):
 @pytest.mark.parametrize("carried", ["quillfeather", "the Great Quillfeather, where ninety died,"])
 def test_a_book_term_without_its_gloss_is_rejected(data, models, carried):
     draft = f"Up to ch 1 · scene 2:\nTamsin Rook carries {carried} over the bridge [ch 1 · 1].\n"
-    [error] = rejected(data, models, draft, Position(1, 2))
+    [error] = unclear(data, models, draft, Position(1, 2))
     assert error.startswith('"quillfeather" is a book term: put its plain meaning right after its first use')
 
 
@@ -417,7 +523,7 @@ def long_draft(words: int) -> str:
 
 
 def test_the_word_cap_counts_the_posted_text(data, models):
-    assert rejected(data, models, long_draft(401)) == [
+    assert unclear(data, models, long_draft(401)) == [
         "the recap is 401 words after its first line: cut it to 400 or fewer"]
     models(verdicts=[SUPPORTED])
     checked = recap.check(long_draft(400), recap.gather(data, BOOK, AT))
@@ -445,10 +551,10 @@ def test_start_runs_the_job_detached_and_refuses_a_second_until_it_ends(data, tm
     assert recap.start(data, BOOK, AT) == recap.ALREADY_LINE
     started = time.monotonic()
     record = recap.wait(data, BOOK)
-    assert time.monotonic() - started > 0.5
-    assert (record["state"], record["position"]) == ("failed", {"order": 2, "scene": 1})
+    assert time.monotonic() - started > 0.5 and record is not None
+    assert (record["state"], record["position"]) == ("gave_up", {"order": 2, "scene": 1})
     assert len(record["checks"]) == 3
-    assert "failed after 3 checks" in (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")
+    assert "gave_up after 3 checks" in (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")
     assert recap.start(data, BOOK, AT) == recap.STARTED_LINE
     recap.wait(data, BOOK)
 
@@ -473,7 +579,8 @@ def test_asking_at_another_position_stops_the_running_job_and_starts_a_new_one(d
     stub.write_text(f'#!/bin/sh\necho "$1 $2" >> {calls}\nexit 1\n', encoding="utf-8")
     assert recap.start(data, BOOK, Position(1, 1)) == recap.STARTED_LINE
     record = recap.wait(data, BOOK)
-    assert (record["position"], record["state"]) == ({"order": 1, "scene": 1}, "failed")
+    assert record is not None
+    assert (record["position"], record["state"]) == ({"order": 1, "scene": 1}, "gave_up")
     # The old job left no message file behind and told the thread nothing: only the new one posted its line.
     assert not old[0].exists()
     log = (data / BOOK / recap.LOG_FILE).read_text(encoding="utf-8")

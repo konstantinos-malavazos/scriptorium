@@ -4,8 +4,8 @@ import pytest
 
 from core.brief import Position, build_recap, render_recap
 from core.cut import check_answer, position_line
-from core.support import (RECAP_CLOSING, SUPPORT_INSTRUCTIONS, cited_lines, pair_sentences, rejected_sentences,
-                          sentences, support_message, unsupported, without_sentences)
+from core.support import (RECAP_CLOSING, SUPPORT_INSTRUCTIONS, cited_lines, is_not_full, pair_sentences,
+                          rejected_sentences, sentences, support_message, unsupported, without_sentences)
 from tests.index_fixture import _approved_unit
 
 LABEL_STYLES = [lambda o: f"ch {o}", lambda o: f"§{o}"]
@@ -405,12 +405,26 @@ def test_every_pair_cites_what_the_check_accepts(label):
     assert errors == [] and [p["n"] for p in pairs] == [1, 2, 3, 4]
 
 
-def test_every_rejection_the_model_can_give_names_its_sentence():
-    errors = unsupported(reply((1, 'it says "arrived".'), not_full=[3]), PAIRS)
-    assert rejected_sentences(errors) == [1, 3]
+def test_only_the_unsupported_sentences_are_named_to_be_cut():
+    errors = unsupported(reply((1, 'it says "arrived".'), not_full=[3]), PAIRS) or []
+    assert rejected_sentences(errors) == [1]
     assert rejected_sentences([]) is None and rejected_sentences([*errors, "the recap is 401 words"]) is None
     uncited = 'sentence 2 ("She waits there…"): no citation: end it with the citation of the line it comes from'
-    assert rejected_sentences([uncited]) is None
+    assert rejected_sentences([uncited]) is None and not is_not_full(uncited)
+
+
+def test_the_caller_can_tell_a_half_sentence_from_an_unsupported_one():
+    errors = unsupported(reply((1, "he arrived."), not_full=[3, 1]), PAIRS) or []
+    assert [is_not_full(e) for e in errors] == [False, True, True]
+    assert rejected_sentences(unsupported(reply(not_full=[3]), PAIRS) or []) == []
+
+
+def test_a_why_that_repeats_the_half_sentence_wording_stays_unsupported():
+    why = ('") is not a full sentence: give it its own subject and main verb, from its cited lines, '
+           "or join it to the sentence beside it")
+    errors = unsupported(reply((1, why)), PAIRS) or []
+    assert [is_not_full(e) for e in errors] == [False]
+    assert rejected_sentences(errors) == [1]
 
 
 def test_taking_sentences_out_keeps_every_other_one_word_for_word():

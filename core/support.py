@@ -21,7 +21,10 @@ _ABBREVIATION_END = re.compile(
 _LOWERCASE_START = re.compile(r"[\"'“‘(«]*[a-z]")
 _HAS_WORD = re.compile(r"\w")
 _NAME_WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
-_REJECTED = re.compile(r'sentence (\d+) \(".*"\) (?:says more than |is not a full sentence)')
+_UNSUPPORTED = re.compile(r'sentence (\d+) \(".*"\) says more than ')
+# The whole end of the half-sentence error: an unsupported one, which carries the model's own words, ends otherwise.
+_NOT_FULL = ("is not a full sentence: give it its own subject and main verb, from its cited lines, "
+             "or join it to the sentence beside it")
 _TERM_LINE = re.compile(r"- \*\*(.+?)\*\*: ")
 
 
@@ -96,11 +99,17 @@ def without_sentences(draft: str, numbers: Collection[int]) -> str:
     return first + "\n" + "\n\n".join(paragraphs)
 
 
+def is_not_full(error: str) -> bool:
+    """Whether `error` is the one `unsupported` gives for a sentence that is not a full one."""
+    return error.startswith("sentence ") and error.endswith(_NOT_FULL)
+
+
 def rejected_sentences(errors: list[str]) -> list[int] | None:
-    """The numbers of the sentences the support model rejected, in order, when `errors` are all errors
-    of `unsupported`; None when there is none, or any other error among them."""
-    found = [_REJECTED.match(e) for e in errors]
-    return sorted({int(m[1]) for m in found if m}) if found and all(found) else None
+    """The numbers of the sentences the support model says their lines do not back, in order, when
+    `errors` are all errors of `unsupported`; [] when all of them are half-sentence ones, which name
+    nothing to cut. None when there is no error, or any other error among them."""
+    found = [_UNSUPPORTED.match(e) for e in errors if not is_not_full(e)]
+    return sorted({int(m[1]) for m in found if m}) if errors and all(found) else None
 
 
 def cited_lines(material: str, citation: str) -> list[str]:
@@ -215,7 +224,8 @@ def _unsupported_line(pair: dict, why: str) -> str:
 def unsupported(reply: str, pairs: list[dict]) -> list[str] | None:
     """The check errors in a support model's JSON `reply` ({"unsupported": [{"n": int,
     "why": str}], "not_full": [int]}), in order of number: one per unsupported sentence and one
-    per sentence that is not a full one; [] when it lists none.
+    per sentence that is not a full one; [] when it lists none. A sentence that is both gets both;
+    `is_not_full` tells them apart.
 
     None when the reply is not that: no JSON object in it, a key missing, a wrong shape, a
     `why` that is not text, or a number that is not the number of one of `pairs`. The caller treats None as
@@ -248,6 +258,5 @@ def unsupported(reply: str, pairs: list[dict]) -> list[str] | None:
         if n in reasons:
             errors.append(_unsupported_line(by_n[n], reasons[n]))
         if n in not_full:
-            errors.append(f'sentence {n} ("{_opening(by_n[n]["sentence"])}") is not a full sentence: give it its own '
-                          "subject and main verb, from its cited lines, or join it to the sentence beside it")
+            errors.append(f'sentence {n} ("{_opening(by_n[n]["sentence"])}") {_NOT_FULL}')
     return errors
