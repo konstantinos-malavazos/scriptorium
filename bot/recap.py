@@ -142,11 +142,12 @@ def position_label(approved: dict, pos: Position) -> str:
 
 
 def hedges(answer: str) -> list[str]:
-    """An error for each of HEDGES in the answer after its first line, unless that is exactly FALLBACK."""
+    """An error for each of HEDGES in the answer after its first line, however its words are spaced, unless
+    that is exactly FALLBACK."""
     body = answer.strip().partition("\n")[2].strip()
     if body == FALLBACK:
         return []
-    flat = body.replace("’", "'").lower()
+    flat = " ".join(body.replace("’", "'").lower().split())
     return [f"{hedge!r}: stop after what you can cite and say nothing about what is missing; or make the "
             f"whole answer after the first line exactly {FALLBACK!r}" for hedge in HEDGES if hedge in flat]
 
@@ -225,8 +226,11 @@ def _rules(draft: str, material: Material) -> tuple[str, list[Problem], list[dic
     """(the draft without its citations, the problems under every rule code can check, the sentence pairs)."""
     problems = [_core_problem(e) for e in check_answer(draft, material.approved, material.position)]
     posted = strip_citations(draft).strip()
-    # On the posted text: a citation or a double space can split a hint in the draft.
+    # On the posted text: a citation can split a hint in the draft.
     problems += [Problem("hint", e) for e in hedges(posted)]
+    # `hedges` lets the fallback line through: it answers a question, and is never a recap.
+    if posted.partition("\n")[2].strip() == FALLBACK:
+        problems.append(Problem("hint", f"{FALLBACK!r} is no recap: write the recap from the material"))
     if "[" in posted or "]" in posted:
         problems.append(Problem("bracket", "a square bracket is left once the citations go: use brackets only for "
                                            "citations"))

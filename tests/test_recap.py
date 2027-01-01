@@ -183,6 +183,16 @@ def test_the_safety_rules_run_again_on_what_a_cut_leaves(data, models, monkeypat
     assert (record["state"], record["draft"], record["cut"]) == ("gave_up", THREE, [])
 
 
+def test_a_hint_the_cut_joins_across_two_lines_gives_up(data, models):
+    draft = ("Up to ch 2 · scene 1:\nTamsin Rook, a ferry hand, crossed the bridge [ch 1 · 1].\n\n"
+             "She would not [ch 1 · 1]\nShe won [ch 1 · 1].\nyet she waits on the far bank [ch 2 · 1].")
+    fake = models([draft] * 3, [verdict(3)] * 3)
+    code, record = job(data)
+    assert len(fake.judged) == 3
+    assert code == 1 and fake.posts == [(f"channel:{THREAD}", recap.GAVE_UP_LINE)]
+    assert (record["state"], record["draft"], record["cut"]) == ("gave_up", draft, [])
+
+
 # --- safety withholds a recap, clarity never does ---
 
 # At this place Orrin Vale is known but not in play, so each word of his name is a clarity error.
@@ -315,6 +325,44 @@ def test_each_safety_rule_has_its_kind_and_stops_the_draft_before_the_support_ch
     checked = recap.check(CLEAR.replace(old, new), recap.gather(data, BOOK, STRAY_AT))
     assert (recap.kinds(checked.safety), checked.clarity, checked.judged) == (kinds, [], False)
     assert fake.judged == []
+
+
+def code_checked(data, models, body: str) -> recap.Checked:
+    """What `check` says at AT of a recap with this body, which the support model would pass."""
+    models(verdicts=[SUPPORTED])
+    return recap.check(f"Up to ch 2 · scene 1:\n{body}", recap.gather(data, BOOK, AT))
+
+
+@pytest.mark.parametrize("body", [
+    "That's not in what you've read so far [ch 1 · 1].",
+    "That's not in [ch 1 · 1] what you've read so far [ch 1 · 1].",
+    "That's not in what you've  read [ch 1 · 1] so far [ch 1 · 1].",
+    "That’s not in\t[ch 1 · 1] what you've read [ch 1 · 1]\nso far [ch 1 · 1].",
+    "That's not in [ch 1 · 1] what you've read so far [ch 1 · 1].\n\nAsk me about anyone else.",
+    "Tamsin Rook crossed the bridge [ch 1 · 1]. That's not in [ch 1 · 1] what you've read so far [ch 1 · 1]."])
+def test_the_fallback_line_is_never_a_recap_alone_or_among_other_sentences(data, models, body):
+    checked = code_checked(data, models, body)
+    assert (recap.kinds(checked.safety), checked.judged) == (["hint"], False)
+
+
+@pytest.mark.parametrize("gap", ["   ", "\t", "\n", "\n\n", " [ch 1 · 1]\n", "\n[ch 1 · 1] ", " \t\n  "])
+@pytest.mark.parametrize("hedge", recap.HEDGES)
+def test_a_hint_is_caught_however_its_words_are_spaced(data, models, hedge, gap):
+    checked = code_checked(data, models, f"She said {hedge.replace(' ', gap)} [ch 1 · 1].")
+    assert any(e.startswith(f"{hedge!r}:") for e in checked.errors) and not checked.judged
+
+
+@pytest.mark.parametrize("body", [
+    "She would not [ch 1 · 1]. Yet she crossed the bridge [ch 1 · 1].",
+    "She would not [ch 1 · 1].\n\nYet she crossed the bridge [ch 1 · 1].",
+    "Tamsin Rook thought so [ch 1 · 1]. Far off, she waits [ch 2 · 1].",
+    "She is not, yet [ch 1 · 1], on the far bank [ch 2 · 1].",
+    "She has done nothing yet [ch 1 · 1].",
+    "She left the sofa remembering the bridge [ch 1 · 1].",
+    "What she read [ch 1 · 1] isn't a name [ch 1 · 1]."])
+def test_parts_of_a_hint_in_ordinary_text_still_pass(data, models, body):
+    checked = code_checked(data, models, body)
+    assert (checked.errors, checked.judged) == ([], True)
 
 
 @pytest.mark.parametrize("old, new, kind", [
