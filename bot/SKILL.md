@@ -51,14 +51,16 @@ Indexing then runs in the background, posting into the book's own thread.
 
 Before anything else, for **every** message in a thread, run `status` to tell whether it is
 a book thread, with this thread's id, its name and the id of the channel it sits under, as
-you see them. Leave out a flag only if you can't see its value.
+you see them. Leave out a flag only if you can't see its value. A value counts as seen only if
+this message's own context shows it; never look for it with another tool, file or command. A
+command from Discord's list takes only `--thread`: see the section on it below.
 
 ```
 cd ~/.openclaw/tools/scriptorium && python3 -m bot.index_bot status --thread <this thread's id> --thread-name '<this thread's name>' --parent <the parent channel's id> --data-dir ~/.openclaw/scriptorium
 ```
 
 - If it exits 2 and printed exactly `not a book thread`, and nothing else, this is not a book
-  thread: carry on as usual.
+  thread: carry on as usual (for a command from Discord's list, see its section instead).
 - If it exits 0 and printed exactly `ready`, the book is indexed: follow "Discussing a ready
   book" below.
 - If it exits 0 or 3 and the last line it printed is another line (how far indexing has got,
@@ -70,10 +72,34 @@ cd ~/.openclaw/tools/scriptorium && python3 -m bot.index_bot status --thread <th
 In the last two cases, answer nothing: not from the book, what you know of it, or earlier
 messages.
 
+## A command from Discord's list
+
+This is a message that starts with a slash command from the table below, such as `/recap`.
+It comes without the thread's name or the parent channel. For that message only:
+
+1. The thread's id is the number in `chat_id` (`channel:<id>`). Take it from this message,
+   never from an earlier one.
+2. In every command, pass `--thread <id>` and `--data-dir`. Leave out `--thread-name` and
+   `--parent`.
+3. Run `status` first, in a thread or any other channel:
+
+   ```
+   cd ~/.openclaw/tools/scriptorium && python3 -m bot.index_bot status --thread <id> --data-dir ~/.openclaw/scriptorium
+   ```
+
+   - exit 0 and exactly `ready`: do what the command's row in the table says;
+   - exit 2 and exactly `not a book thread`: reply "I have no book on record for this channel
+     or thread." and nothing else. Run nothing else;
+   - anything else: do as "Any message in a thread" says.
+4. Always end with a text reply, never `NO_REPLY`.
+
+A later typed message, such as an answer to a question you asked, is not a command: run it as
+"Any message in a thread" says.
+
 ## Discussing a ready book
 
-Every step is one `bot.discuss` command. Pass it the same `--thread`, `--thread-name` and
-`--parent` you passed to `status`, and `--data-dir ~/.openclaw/scriptorium`, for example:
+Every step is one `bot.discuss` command. Pass it the same thread flags you passed to
+`status`, and `--data-dir ~/.openclaw/scriptorium`, for example:
 
 ```
 cd ~/.openclaw/tools/scriptorium && python3 -m bot.discuss set 'ch 6 · scene 3' --thread <this thread's id> --thread-name '<this thread's name>' --parent <the parent channel's id> --data-dir ~/.openclaw/scriptorium

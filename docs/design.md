@@ -491,11 +491,50 @@ Decided in [#2](https://github.com/konstantinos-malavazos/scriptorium/issues/2),
   there `status` replies "I can't tell which book this thread is for." and the bot answers
   nothing. The agent passes the parent channel id it sees; if it sees none, such a thread
   is treated as any other. `status` says "not a book thread" with exit 2 and the exact line
-  `not a book thread`; the bot answers freely on that alone. Any other failure (a shell
-  quoting error, a mistyped command, an unreadable index) fails closed: the bot answers
-  nothing.
+  `not a book thread`; on a typed message, the bot answers freely on that alone. Any other
+  failure (a shell quoting error, a mistyped command, an unreadable index) fails closed: the
+  bot answers nothing.
 - **Instructions:** `bot/SKILL.md` is linked into the workspace `skills/`. One AGENTS.md
   line makes it apply in every thread listed in `threads.json`.
+- **A command from Discord's list** (`/recap`):
+  - OpenClaw makes one Discord command per skill, named after the skill's `name`, so each
+    command is a small skill of its own, `bot/skill-<name>/SKILL.md`. It only says to load
+    the `scriptorium` skill with `skills_read` and follow "A command from Discord's list".
+    The rules stay in `bot/SKILL.md`.
+  - The bot gets the text `/recap`, the list of skills and the thread's id (`chat_id`): no
+    skill body, no thread name, no parent channel. So it passes `--thread` alone, and code
+    finds the book in `threads.json`. Where there is no record (an ordinary channel, `#books`
+    itself, an unknown thread) it replies with one fixed line.
+  - A command runs in the thread's own session and does not start a new one after the daily or
+    idle reset, so the small skill reads `scriptorium` again every time.
+- **Setting up a command** `<name>`:
+  1. Add `bot/skill-<name>/SKILL.md` (`description` at most 100 characters, naming `/<name>`)
+     and a row for `/<name>` in the table of `bot/SKILL.md`. Merge, and pull the pinned clone.
+  2. Link the folder beside `scriptorium`. It needs its own link: a skill inside another
+     skill's folder is not found. The link points outside the workspace, so
+     `skills.load.allowSymlinkTargets` must cover the pinned clone's `bot` folder
+     (`~/.openclaw/tools/scriptorium/bot`); it is already set on the server.
+
+     ```
+     ln -s ../../tools/scriptorium/bot/skill-<name> ~/.openclaw/workspace/skills/<name>
+     ```
+
+  3. Add `<name>` to `agents.defaults.skills` in `openclaw.json`.
+  4. Once, for all commands: set `channels.discord.slashCommand.ephemeral` to `false`. Without
+     it, only the person who typed the command sees the reply, and it does not stay. The
+     price: the setting is account-wide, so every slash command then answers in the channel
+     for all to see, errors included. Permission errors and menus stay private.
+  5. OpenClaw sends its commands to Discord when its Discord connection starts, so restart
+     the gateway (the bot is briefly offline), also when the flag in step 4 was already set.
+     Setting that flag should restart the connection by itself, but that is unproven. A later
+     edit to a command skill's body needs no restart; an edit to its `name` or `description`
+     does.
+  - **To undo one command:** remove its link and its name from `agents.defaults.skills`, and
+    restart; the command is deleted from Discord.
+  - **Private replies again:** a separate step, only when no command needs public ones: unset
+    the account-wide flag of step 4.
+  - **Not seen on a live Discord.** This comes from OpenClaw 2026.10.4's code, its docs and
+    trial runs without a Discord server. Check it again after an OpenClaw upgrade.
 - **Indexing loop:** `index_bot.py` builds each section's brief and writes the prompt to a
   file. It runs `openclaw agent exec --message-file … --model
   deepseek-index/deepseek-v4-flash --cwd <empty temp dir> --timeout 1800 --json`, one
