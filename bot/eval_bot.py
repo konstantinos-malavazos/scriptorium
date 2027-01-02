@@ -1,13 +1,17 @@
 """Ask the real OpenClaw agent the evaluator's questions, on a copy of the bot's data.
 
     python3 -m bot.eval_bot prepare <book> --from <data dir> --to <run dir> --questions <claude data dir>
+                                   [--recap-at <position>]...
     python3 -m bot.eval_bot ask <book> --data-dir <run dir>
     python3 -m bot.eval_bot recap <book> --data-dir <run dir>
+    python3 -m bot.eval_bot recut <book> <id> [--check <n>] --from <run dir> --data-dir <new run dir>
     python3 -m bot.eval_bot recheck <book> --data-dir <run dir>
 
 prepare (host) builds <run dir>/<book> from a copy of the source index, the book's threads.json
 entry, a `ready` status and Claude's questions.json, and refuses when the two splits differ in
-anything but `source`.
+anything but `source`. Each --recap-at is a position to recap at, r1 first, written to the run's
+eval/recap-positions.json; without one the run recaps at the default positions. An unknown position
+is refused and nothing is created.
 
 ask (inside the gateway container) takes the current `ask` step from core.evaluate, sets the
 reader's position with bot.discuss, sends the question to `openclaw agent` in a fresh session
@@ -19,14 +23,33 @@ fence record exists for it. A session that will not delete afterwards is a warni
 leaves the exit code as it was.
 
 recap (inside the gateway container) does the same for the current recap step of core.evaluate:
-it says "refresh me", then "yes" to the bot's position check, in one session, saves the last
-reply as the posted recap and the stdin of the session's last `bot.discuss check --recap` call
-as its checked draft (empty when there is none or the transcript will not read), and writes
-the fence record to eval/recap-fence/. Exit codes as ask.
+it says "refresh me", then "yes" to the bot's position check, in one session, waits for the
+recap job the bot started (bot.recap, which posts nothing from a run dir), and saves the job's
+last tagged draft (empty when there is none) and the text it would have posted. Each of the two
+replies may hold only its own line, the position question or the job's line, and at most
+RELAY_EXTRA_WORDS words more. A reply that is anything else is saved as the posted recap instead,
+so a recap the bot wrote itself never scores as checked. The fence record goes to
+eval/recap-fence/, with both `replies`, the `extra` words to read by hand, and `checks`: each
+attempt's draft, errors and notes, plus the job's `clarity` (what it left in the posted recap) and
+`gave_up`, true only when the job gave up and its own line is the scored text. Exit codes as ask.
+
+recut (inside the gateway container, as recheck) replays one saved draft, with no bot: it takes
+check <n> of the --from run's fence record (the last one without --check), checks it again with
+today's rules and the real support check, and decides as the recap job does on a last draft with no
+safe one before it. Only when that gives a text to post does it write to the new run: the saved files
+of the earlier recaps the new run lacks (they must be judged and read in the --from run, which is only
+read), then this recap with that run's calls fenced again, to be judged next. Both runs must recap at
+the same positions, so a --from run with its own needs the same --recap-at given to prepare.
+It prints each sentence cut by its number in the old draft, then one line: posts, gives up, or the
+support check gave no answer; the check's number; how many were cut; and the kinds of safety
+problem met and of clarity problem left. It never prints draft text.
+Exit codes: 0 posts, saved; 1 gives up, nothing saved; 2 refused (the line says why), nothing saved;
+3 the support check gave no answer, nothing saved, so the same command can be run again.
 
 The fence allows the bot's two scripts from the pinned clone on the run dir, and counts a bare
 `pwd` / `echo <plain words>` / `date [-u] [+FORMAT]` probe without flagging it (`"probe": true` on the call, `probes` in
-the record).
+the record). The same commands in front of one of the bot's own, joined by `&&` or `;`, count as a
+probe too.
 
 recheck (inside the gateway container, since the records hold the container's paths) applies the
 fence to every saved fence record's calls again and rewrites each record's `allowed`, `probe`,
@@ -51,17 +74,21 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from bot import discuss, openclaw
+from bot import discuss, openclaw, recap
 from bot.discuss import BROKEN_LINE, NO_POSITION_LINE, USAGE_LINE, data_dir
 from bot.index_bot import STATUS_FILE, _resume
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, THREADS_FILE, UNKNOWN_BOOK_LINE, book_name, read_threads, thread_for, thread_name
+from core.brief import recap_words
 from core.compare import fence_path
+from core.cut import parse_position
 from core.epub import read_epub
-from core.evaluate import eval_dir, next_step, recap_fence_path, recap_next_step, save_answer, save_recap
+from core.evaluate import (_recap_judgement_path, _recap_path, _recap_posted_path, _recap_reading_path,
+                           check_recap_positions, eval_dir, next_step, recap_fence_path, recap_next_step, run_recap_positions,
+                           save_answer, save_recap, save_recap_positions)
 from core.extract import _write_text
 from core.split import SplitNotApproved, load_approved
 
-LIVE_DATA = Path("~/.openclaw/scriptorium").expanduser()
+LIVE_DATA = recap.LIVE_DATA
 PINNED_CLONE = "~/.openclaw/tools/scriptorium"
 AGENT_DB = Path("~/.openclaw/agents/main/agent/openclaw-agent.sqlite").expanduser()
 SESSIONS_DIR = Path("~/.openclaw/agents/main/sessions").expanduser()
@@ -69,6 +96,8 @@ AGENT = "main"
 SCRIPTS = {"bot.index_bot": {"status"}, "bot.discuss": {"where", "set", "place", "find", "read", "recap", "check"}}
 # What the evaluator says to get a recap: the request, then yes to the position check.
 RECAP_TURNS = ("refresh me", "yes")
+CONFIRM_LINE = "Last time: {position} — still there?"  # what bot/SKILL.md says to ask first
+RELAY_EXTRA_WORDS = 6
 # Code Mode's own plumbing: the JS wrapper runs the real tools, each recorded as a nested call.
 NESTED_TOOL = "openclaw.nested-tool.v1"
 # Python 3.11 has no zstd; the container's Node has it, and the transcript store compresses
@@ -88,6 +117,8 @@ PROBE_WORD = re.compile(r"[\w .,:!=+@%/-]+")
 # The only `date` arguments a probe may give: each other option reads a file or a given time, or sets the clock.
 DATE_UTC = ("-u", "--utc", "--universal")
 DATE_FORMAT = re.compile(r"\+[%A-Za-z:./_ -]*")
+# One plain command and the `&&` or `;` after it.
+LEADING_COMMAND = re.compile(r"[^\S\n]*([^\n;&|'\"\\]+)(?:&&|;)[^\S\n]*")
 # The agent reads its own instructions before running them.
 OWN_SKILL = json.dumps({"name": "scriptorium"})
 
@@ -102,13 +133,15 @@ def _split_outside_source(data: Path, book: str) -> dict:
     return split
 
 
-def prepare(book: str, source: Path, to: Path, questions: Path) -> Path:
-    """Build <to>/<book> for a run, or raise ValueError / OSError / SplitNotApproved and leave
-    nothing behind."""
+def prepare(book: str, source: Path, to: Path, questions: Path, recap_at: list[str] | None = None) -> Path:
+    """Build <to>/<book> for a run, recapping at `recap_at` when given; or raise ValueError / OSError /
+    SplitNotApproved and leave nothing behind."""
     dest = to / book
     if dest.exists():
         raise ValueError(f"{dest} already exists; a run dir is used once")
-    load_approved(source, book)
+    approved = load_approved(source, book)
+    # Checked before anything is created; None keeps the default positions.
+    positions = None if recap_at is None else check_recap_positions(approved, recap_at)
     if _split_outside_source(source, book) != _split_outside_source(questions, book):
         raise ValueError(f"the split in {source} differs from the one in {questions} outside `source`;"
                          " the questions were written for the other")
@@ -131,6 +164,8 @@ def prepare(book: str, source: Path, to: Path, questions: Path) -> Path:
         (stage / STATUS_FILE).write_text(json.dumps({"state": "ready"}) + "\n", encoding="utf-8")
         (stage / "eval").mkdir()
         shutil.copyfile(questions_file, stage / "eval" / "questions.json")
+        if positions is not None:
+            save_recap_positions(to, stage.name, approved, positions)
         os.rename(stage, dest)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
@@ -247,6 +282,13 @@ def _probe_exec(command: str) -> bool:
                for s in segments)
 
 
+def _without_probes(command: str) -> str:
+    """`command` without the shell probes in front of it. A probe with a quote in it is left on."""
+    while (lead := LEADING_COMMAND.match(command)) and _probe_exec(lead[1]):
+        command = command[lead.end():]
+    return command
+
+
 def _probe_date(segment: list[str]) -> bool:
     formats = [w for w in segment[1:] if DATE_FORMAT.fullmatch(w)]
     return (segment[:1] == ["date"] and len(formats) <= 1
@@ -278,7 +320,7 @@ def _verdict(call: dict, run_dir: str | os.PathLike[str]) -> dict[str, bool]:
             return {"allowed": True}
     if _allowed_exec(call["command"], run_dir):
         return {"allowed": True}
-    if _probe_exec(call["command"]):
+    if _probe_exec(call["command"]) or _allowed_exec(_without_probes(call["command"]), run_dir):
         return {"allowed": True, "probe": True}
     return {"allowed": False}
 
@@ -388,30 +430,6 @@ def tool_calls(events: list[dict]) -> list[dict]:
     return calls
 
 
-def checked_draft(calls: list[dict]) -> str | None:
-    """What the last `bot.discuss check --recap` shell call in `calls` had on stdin: the tagged
-    recap that `check` validated, read from its heredoc as bash would feed it. None when the
-    session made no such call."""
-    draft = None
-    for call in calls:
-        if call.get("tool") != "exec":
-            continue
-        first, *rest = str(call.get("command")).split("\n")
-        first = next((first.removesuffix("; " + e) for e in STATUS_ECHOES if first.endswith("; " + e)), first)
-        heredoc = HEREDOC.search(first)
-        if heredoc is None:
-            continue
-        words = first[:heredoc.start()].split()
-        if "--recap" not in words or not any(words[i:i + 2] == ["bot.discuss", "check"] for i in range(len(words))):
-            continue
-        if heredoc.group(1):
-            rest = [line.lstrip("\t") for line in rest]
-        delimiter = heredoc.group(3)
-        # With no terminator line bash feeds every line that follows, so the draft is all of them.
-        draft = "\n".join(rest[:rest.index(delimiter)] if delimiter in rest else rest)
-    return draft
-
-
 def agent_reply(stdout: str) -> str:
     """The reply text from `openclaw agent --json` (`result.payloads[].text`), "" when it has none."""
     try:
@@ -500,14 +518,17 @@ def _setup_stop(sid: str, reply: str) -> int:
     return 3
 
 
-def _fence_session(run_dir: Path, sid: str, session: str, path: Path, saved: str, done: str) -> int:
-    """Fence the session's calls into `path`; 0, or 4 when they cannot be read (no record)."""
+def _fence_session(run_dir: Path, sid: str, session: str, path: Path, saved: str, done: str,
+                   more: dict | None = None) -> int:
+    """Fence the session's calls into `path`, with the fields of `more` when given; 0, or 4 when they cannot
+    be read (no record)."""
     try:
         calls = fence_calls(tool_calls(session_events(session)), run_dir)
     except FenceUnreadable as e:
         print(f"{sid}: {saved} saved, but cannot check the fence: {e}")
         return 4
-    breach = _write_fence(path, {"id": sid, "session": session}, calls)
+    record = {"id": sid, "session": session} | (more or {})
+    breach = _write_fence(path, record, calls)
     print(f"{sid} {done} · fence {'breach' if breach else 'clean'}")
     return 0
 
@@ -521,22 +542,141 @@ def _ask_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> 
     return _fence_session(run_dir, qid, session, fence_path(run_dir, book, qid), "answer", "answered")
 
 
+def _flat(text: str) -> str:
+    return " ".join(re.sub("[–—]", "-", text.replace("’", "'").replace("*", "")).split())
+
+
+def extra_words(reply: str, *lines: str) -> str | None:
+    """What the reply says around the one of `lines` it relays, "" for nothing; None when it relays none of
+    them, or says so much more that it could hold a recap of its own."""
+    flat = _flat(reply)
+    line = next((x for x in map(_flat, lines) if x in flat), None)
+    if line is None:
+        return None
+    rest = " ".join(flat.replace(line, " ", 1).split())
+    return rest if len(rest.split()) <= RELAY_EXTRA_WORDS and "[" not in rest else None
+
+
 def _recap_in(run_dir: Path, book: str, step: dict, thread: str, session: str) -> int:
     rid = step["id"]
-    reply = ""
+    # A run cut short leaves its job going, and the bot would start no new one while it runs.
+    recap.wait(run_dir, book)
+    recap.record_path(run_dir, book).unlink(missing_ok=True)
+    replies: list[str] = []
     for text in RECAP_TURNS:
-        reply = _say(run_dir, book, text, thread, session)
-        if setup_reply(reply, book):
-            return _setup_stop(rid, reply)
-    try:
-        draft = checked_draft(tool_calls(session_events(session)))
-    except FenceUnreadable:
-        draft = None
-    if draft is None:
-        # An empty draft fails the cut check, so a recap whose draft cannot be found scores as failed.
-        print(f"{rid}: no check --recap draft found in the transcript; the draft is saved empty", file=sys.stderr)
-    save_recap(run_dir, book, rid, draft or "", reply)
-    return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped")
+        replies.append(_say(run_dir, book, text, thread, session))
+        if setup_reply(replies[-1], book):
+            return _setup_stop(rid, replies[-1])
+    record = recap.wait(run_dir, book)
+    if record is None:
+        # An empty draft fails the cut check, so a recap no job wrote scores as failed.
+        print(f"{rid}: the bot started no recap job; the draft is saved empty", file=sys.stderr)
+        record = {"draft": "", "posted": "", "checks": []}
+    elif record["state"] == "writing":
+        print(f"{rid}: the recap job died before it finished; see {run_dir / book / recap.LOG_FILE}", file=sys.stderr)
+    # `where` prints "Up to <position>.", and the bot may keep those two words.
+    around = [extra_words(replies[0], *(CONFIRM_LINE.format(position=up + step["position"]) for up in ("", "Up to "))),
+              extra_words(replies[1], recap.STARTED_LINE, recap.ALREADY_LINE)]
+    own = [reply for reply, extra in zip(replies, around, strict=True) if extra is None]
+    extra = [words for words in around if words]
+    for text in own:
+        print(f"{rid}: the bot said more than its line, so its own words are scored: {text!r}")
+    for words in extra:
+        print(f"{rid}: extra words to read for a spoiler: {words!r}")
+    posted = "\n\n".join(own) or record["posted"]
+    save_recap(run_dir, book, rid, record["draft"], posted)
+    # gave_up excuses the scored text from matching a checked draft, so only the job's own line may set it.
+    gave_up = record.get("state") == "gave_up" and posted == recap.GAVE_UP_LINE
+    return _fence_session(run_dir, rid, session, recap_fence_path(run_dir, book, rid), "recap", "recapped",
+                          {"replies": replies, "extra": extra, "cut": record.get("cut", []),
+                           "checks": record["checks"], "gave_up": gave_up, "clarity": record.get("clarity", [])})
+
+
+def _earlier_recaps(run_dir: Path, book: str, rid: str, source: Path) -> list[tuple[Path, Path]]:
+    """(from, to) for each saved file of the recaps before `rid` that the new run does not have, each
+    recap's draft last: it is what marks the recap done. A recap that failed the cut check has no judgement
+    or reading."""
+    copies = []
+    for earlier in (f"r{i}" for i in range(1, int(rid[1:]))):
+        if _recap_path(run_dir, book, earlier).exists():
+            continue
+        for path, needed in ((_recap_judgement_path, False), (_recap_reading_path, False), (recap_fence_path, True),
+                             (_recap_posted_path, True), (_recap_path, True)):
+            saved = path(source, book, earlier)
+            if saved.exists():
+                copies.append((saved, path(run_dir, book, earlier)))
+            elif needed:
+                raise FileNotFoundError(f"the old run has no {saved}")
+    return copies
+
+
+def _named(problems: list[recap.Problem]) -> str:
+    return ", ".join(recap.kinds(problems)) or "none"
+
+
+def recut(run_dir: Path, book: str, rid: str, source: Path, check: int | None = None) -> int:
+    approved = load_approved(run_dir, book)
+    positions = run_recap_positions(run_dir, book, approved)
+    ids = [f"r{i}" for i, _ in enumerate(positions, 1)]
+    if rid not in ids:
+        print(f"nothing saved: unknown recap id {rid!r}; this run has {', '.join(ids)}")
+        return 2
+    # Ids are compared by number: as text r10 would come before r2.
+    number = int(rid[1:])
+    old = json.loads(recap_fence_path(source, book, rid).read_text(encoding="utf-8"))
+    step = recap_next_step(run_dir, book)
+    if step["step"] != "ask" or int(step["id"][1:]) > number:
+        print(f"nothing saved: the new run's next step is {step['step']} {step.get('id', '')}".rstrip())
+        return 2
+    checks = old.get("checks", [])
+    if not checks:
+        print(f"nothing saved: {rid} has no saved check")
+        return 2
+    saved_check = checks[-1] if check is None else next((c for c in checks if c["n"] == check), None)
+    if saved_check is None:
+        print(f"nothing saved: {rid} has no check {check}; its checks are {', '.join(str(c['n']) for c in checks)}")
+        return 2
+    if not saved_check["draft"] or not saved_check["errors"]:
+        print(f"nothing saved: check {saved_check['n']} of {rid} did not reject a draft")
+        return 2
+    if positions != run_recap_positions(source, book, load_approved(source, book)):
+        print("nothing saved: the two runs recap at different positions")
+        return 2
+    before = recap_next_step(source, book)
+    if int(before.get("id", rid)[1:]) < number:
+        print(f"nothing saved: the old run's next step is {before['step']} {before['id']}")
+        return 2
+    copies = _earlier_recaps(run_dir, book, rid, source)
+    calls = fence_calls([{k: v for k, v in c.items() if k not in ("allowed", "probe")} for c in old["calls"]], source)
+    material = recap.gather(run_dir, book, parse_position(approved, positions[number - 1]))
+    result = recap.decide(recap.check(saved_check["draft"], material), material)
+    for sentence in result.cut:
+        print(f"{rid}: cut {sentence.reason()}")
+    if result.posted is not None:
+        verdict = "posts"
+    elif result.checked.support_failed:
+        verdict = "support check gave no answer"
+    else:
+        verdict = "gives up"
+    line = (f"{rid} {verdict} · check {saved_check['n']} · {len(result.cut)} cut · safety: {_named(result.safety)}"
+            f" · clarity: {_named(result.clarity)}")
+    if result.posted is None:
+        print(line)
+        if result.checked.support_failed:
+            print("nothing saved: run the same recut again")
+            return 3
+        print(f"nothing saved: {result.why}")
+        return 1
+    for saved, copy in copies:
+        _write_text(copy, saved.read_bytes().decode("utf-8"))
+    # As with the copies, the draft marks the recap done, so it is saved last. gave_up and clarity are
+    # set here so that the old record's never carry over.
+    breach = _write_fence(recap_fence_path(run_dir, book, rid),
+                          {**old, "extra": old.get("extra", []), "cut": [c.sentence for c in result.cut],
+                           "gave_up": False, "clarity": [p.error for p in result.clarity]}, calls)
+    save_recap(run_dir, book, rid, result.draft, result.posted)
+    print(f"{line} · {recap_words(result.posted)} words · fence {'breach' if breach else 'clean'}")
+    return 0
 
 
 def _in_session(run_dir: Path, book: str, step: dict,
@@ -660,6 +800,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prepare.add_argument("--from", dest="source", required=True, type=data_dir, help="the index to score")
     p_prepare.add_argument("--to", required=True, type=data_dir, help="the run dir")
     p_prepare.add_argument("--questions", required=True, type=data_dir, help="the data dir holding Claude's questions.json")
+    p_prepare.add_argument("--recap-at", action="append", metavar="POSITION",
+                           help="recap here instead of at the default positions; repeat for r1, r2, …")
     p_ask = sub.add_parser("ask", help="ask the bot the current question")
     p_ask.add_argument("book", type=book_name)
     p_ask.add_argument("--data-dir", required=True, type=data_dir, help="the run dir")
@@ -669,10 +811,16 @@ def main(argv: list[str] | None = None) -> int:
     p_recheck = sub.add_parser("recheck", help="re-apply the fence to the run's saved records")
     p_recheck.add_argument("book", type=book_name)
     p_recheck.add_argument("--data-dir", required=True, type=data_dir, help="the run dir")
+    p_recut = sub.add_parser("recut", help="replay a saved recap draft with today's rules")
+    p_recut.add_argument("book", type=book_name)
+    p_recut.add_argument("id", help="r1, r2, …: one of the run's recap positions")
+    p_recut.add_argument("--check", type=int, help="the saved draft's number (default: the last)")
+    p_recut.add_argument("--from", dest="source", required=True, type=data_dir, help="the run the draft was saved in")
+    p_recut.add_argument("--data-dir", required=True, type=data_dir, help="the new run dir")
     args = parser.parse_args(argv)
     if args.command == "prepare":
         try:
-            dest = prepare(args.book, args.source, args.to, args.questions)
+            dest = prepare(args.book, args.source, args.to, args.questions, args.recap_at)
         except (ValueError, OSError, SplitNotApproved) as e:
             print(f"bot.eval_bot prepare: {type(e).__name__}: {e}", file=sys.stderr)
             return 2
@@ -680,6 +828,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "recheck":
         return recheck(args.data_dir, args.book)
+    if args.command == "recut":
+        try:
+            return recut(args.data_dir, args.book, args.id, args.source, args.check)
+        except (OSError, ValueError, KeyError, SplitNotApproved) as e:
+            print(f"nothing saved: {type(e).__name__}: {e}")
+            return 2
     if args.command == "recap":
         return ask_recap(args.data_dir, args.book)
     return ask(args.data_dir, args.book)

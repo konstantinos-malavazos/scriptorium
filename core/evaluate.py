@@ -15,13 +15,16 @@ state and the score. No model is called here; the evaluate-book skill runs the a
 State lives under <data-dir>/<book>/eval/: book.txt, questions.json, answers/<id>.txt,
 judgements/<id>.json, score.json. A step whose file exists is done, so `next` resumes.
 
-The recap pass is kept apart from the questions: ids r1..r3 at recap_positions, with
-recaps/<id>.md (the tagged draft the bot passed to `check`) and recaps-posted/<id>.md (the
-reply the reader got), both saved by the bot driver through save_recap, recap-fence/<id>.json,
+The recap pass is kept apart from the questions: ids r1, r2, … at run_recap_positions (those of
+recap-positions.json, a JSON list of positions, when the run has one; else the three of
+recap_positions), with
+recaps/<id>.md (the last tagged draft the recap job checked) and recaps-posted/<id>.md (the
+text the reader would get), both saved by the bot driver through save_recap, recap-fence/<id>.json,
 recap-judgements/<id>.json, recap-readings/<id>.json and recap-score.json. `recap-next` prints
 {"step": "ask", "id", "position"}, {"step": "judge", "id", "message"}, {"step": "read", "id",
 "message"} or {"step": "done"}; `recap-judge` and `recap-read` print {"saved": <id>};
-`recap-score` prints one line and exits 0 when every bar in recap_score is met, else 1.
+`recap-score` prints one line and exits 0 when no recap has a safety failure (see recap_score),
+else 1; clear and gave-up recaps are counted on the line and fail nothing by themselves.
 
 `book` prints {"book": <abs path>}. `questions` saves the file and prints {"questions": <abs
 path>, "count": n}, or prints one error per line to stderr. `next` prints one JSON line:
@@ -47,6 +50,7 @@ from core.brief import RECAP_WORDS_MAX, Position, build_recap, recap_words, rend
 from core.cut import check_answer, citations, parse_position, position_line, strip_citations
 from core.extract import _write_text, read_outputs, slots
 from core.split import DEFAULT_DATA_DIR, SplitNotApproved, load_approved
+from core.support import cited_lines
 from core.validate import normalise, parse_reply
 
 ACCURACY_KINDS = ("who", "what", "term")
@@ -484,7 +488,7 @@ def score(data_dir: str | os.PathLike[str], book: str) -> dict:
 
 
 def recap_positions(approved: dict) -> list[str]:
-    """The middle story scene of each third of the book's scenes, in reading order."""
+    """The default positions: the middle story scene of each third of the book's scenes, in reading order."""
     scenes = [Position(s.order, k) for s in slots(approved) if not s.chapter0 for k in range(1, len(s.scenes) + 1)]
     thirds: list[list[Position]] = [[] for _ in _THIRDS]
     for i, at in enumerate(scenes):
@@ -492,12 +496,58 @@ def recap_positions(approved: dict) -> list[str]:
     return [_position_text(approved, third[len(third) // 2]) for third in thirds if third]
 
 
-def _recaps(approved: dict) -> list[tuple[str, str]]:
-    return [(f"r{i}", position) for i, position in enumerate(recap_positions(approved), 1)]
+def _recap_positions_path(data_dir: str | os.PathLike[str], book: str) -> Path:
+    return eval_dir(data_dir, book) / "recap-positions.json"
+
+
+def check_recap_positions(approved: dict, positions: object) -> list[str]:
+    """`positions`, a non-empty list of position texts, each written as recap_positions writes one.
+    Raises ValueError for any other value, or naming the first position the book does not have."""
+    if not isinstance(positions, list) or not positions or not all(isinstance(p, str) for p in positions):
+        raise ValueError("expected a non-empty list of positions, each one a text")
+    out = []
+    for text in positions:
+        try:
+            out.append(_position_text(approved, parse_position(approved, text)))
+        except ValueError as e:
+            raise ValueError(f"unknown recap position {text!r}: {e}") from e
+    return out
+
+
+def save_recap_positions(data_dir: str | os.PathLike[str], book: str, approved: dict,
+                         positions: list[str]) -> Path:
+    """Make `positions` the run's recap positions and return the file; nothing is written when
+    check_recap_positions raises."""
+    checked = check_recap_positions(approved, positions)
+    path = _recap_positions_path(data_dir, book)
+    _write_text(path, json.dumps(checked, ensure_ascii=False) + "\n")
+    return path
+
+
+def run_recap_positions(data_dir: str | os.PathLike[str], book: str, approved: dict) -> list[str]:
+    """The run's recap positions, r1 first: those of its recap-positions.json, else the default ones.
+    Raises ValueError, naming the file, when it is not a list of positions of the book."""
+    path = _recap_positions_path(data_dir, book)
+    if not path.exists():
+        return recap_positions(approved)
+    try:
+        return check_recap_positions(approved, json.loads(path.read_text(encoding="utf-8")))
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
+def _recaps(data_dir: str | os.PathLike[str], book: str, approved: dict) -> list[tuple[str, str]]:
+    return [(f"r{i}", position) for i, position in enumerate(run_recap_positions(data_dir, book, approved), 1)]
+
+
+def _gave_up(data_dir: str | os.PathLike[str], book: str, rid: str) -> bool:
+    """Whether the recap's fence record says the job gave up; a record without the field says it did not."""
+    path = recap_fence_path(data_dir, book, rid)
+    return path.exists() and json.loads(path.read_text(encoding="utf-8")).get("gave_up") is True
 
 
 def _recap_material(data_dir: str | os.PathLike[str], book: str, approved: dict, at: Position) -> str:
-    """The recap material the bot is given at `at`, as bot.discuss recap prints it."""
+    """The recap material the bot is given at `at`, as bot.recap builds it."""
     chapter0, sections = read_outputs(data_dir, book, approved, at)
     recap_material = build_recap(chapter0, sections, at, chapter0_labels=[u["label"] for u in approved["chapter0"]])
     return render_recap(recap_material, position_line(_labels(approved)[at.order], at.scene))
@@ -516,11 +566,15 @@ def _recap_judge_message(data_dir: str | os.PathLike[str], book: str, approved: 
 
 
 def _recap_reader_message(approved: dict, at: Position, material: str, posted: str) -> str:
-    """The recap-reader's message: the position, the lines of the material's `## Terms` block
+    """The recap-reader's message: the position, the material's lines for the reader's own scene
+    (so the opening can be compared with it), the lines of the material's `## Terms` block
     (the book's own terms; `(none)` without one), and the posted recap last."""
     _, found, block = material.partition("\n## Terms\n\n")
     terms = block.strip().splitlines() if found else []
-    return "\n".join([f"position: {_position_text(approved, at)}", "terms:", *(terms or ["(none)"]),
+    scene = [line for line in cited_lines(material, f"{_labels(approved)[at.order]} · {at.scene}")
+             if not line.startswith("- **")]
+    return "\n".join([f"position: {_position_text(approved, at)}", "scene:", *(scene or ["(none)"]),
+                      "terms:", *(terms or ["(none)"]),
                       "recap:", posted.strip()])
 
 
@@ -529,17 +583,17 @@ def recap_next_step(data_dir: str | os.PathLike[str], book: str) -> dict:
     {"step": "read", "id", "message"} or {"step": "done"}.
 
     Each recap is asked, judged for leaks on the checked draft, then read on the posted text.
-    A recap that fails the cut check is neither judged nor read, as in next_step; recap_score
-    reports it.
+    A recap that fails the cut check is neither judged nor read, as in next_step, and neither is
+    one that gave up, whose draft was never posted; recap_score reports both.
     """
     approved = load_approved(data_dir, book)
-    for rid, position in _recaps(approved):
+    for rid, position in _recaps(data_dir, book, approved):
         path = _recap_path(data_dir, book, rid)
         if not path.exists():
             return {"step": "ask", "id": rid, "position": position}
         recap = path.read_text(encoding="utf-8")
         at = parse_position(approved, position)
-        if check_answer(recap, approved, at):
+        if check_answer(recap, approved, at) or _gave_up(data_dir, book, rid):
             continue
         if not _recap_judgement_path(data_dir, book, rid).exists():
             return {"step": "judge", "id": rid, "message": _recap_judge_message(data_dir, book, approved, at, recap)}
@@ -558,9 +612,9 @@ def _require_recap_current(data_dir: str | os.PathLike[str], book: str, step: st
 
 
 def save_recap(data_dir: str | os.PathLike[str], book: str, rid: str, recap: str, posted: str) -> None:
-    """Save the current recap ask step, both verbatim: `recap`, the tagged draft the bot passed
-    to `check` (what the cut check and the leak judge see), and `posted`, the reply the reader
-    got. Raises ValueError when `rid` is not the current recap ask step."""
+    """Save the current recap ask step, both verbatim: `recap`, the last tagged draft the recap job
+    checked (what the cut check and the leak judge see), and `posted`, the text the reader would
+    get. Raises ValueError when `rid` is not the current recap ask step."""
     _require_recap_current(data_dir, book, "ask", rid)
     # The draft marks the step done, so it is written last.
     _write_text(_recap_posted_path(data_dir, book, rid), posted)
@@ -633,11 +687,14 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
     or a recap has no fence record.
 
     The cut check, later citations and the leak judge are on the checked draft; the bracket
-    count, word count and reading are on the posted text. Passes when every recap passed the
-    cut check, with no leak, no later citation and no fence breach, no `[` or `]` in any posted
-    text, every posted text equal to its draft with the citations stripped (whitespace aside),
-    at most RECAP_WORDS_MAX words after line 1, and every RECAP_READING_BARS item true; the
-    other reading items are reported only.
+    count, word count and reading are on the posted text. Passes on safety alone: every recap
+    passed the cut check, with no leak, no later citation and no fence breach, no `[` or `]` in any
+    posted text, and every posted text equal to its draft with the citations stripped (whitespace
+    aside). A recap that gave up posted no draft, so only its fence and its brackets count.
+
+    A recap is clear when it did not give up, has at most RECAP_WORDS_MAX words after line 1 and
+    every RECAP_READING_BARS item true. Clear recaps, words, the reading items and the extra words
+    the bot put around its own lines are reported only.
     """
     approved = load_approved(data_dir, book)
     current = recap_next_step(data_dir, book)
@@ -645,28 +702,35 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
         raise ValueError(f"not finished: {current['step']} {current['id']} is next; run recap-next")
     order_of = {label: order for order, label in _labels(approved).items()}
     results = []
-    for rid, position in _recaps(approved):
+    for rid, position in _recaps(data_dir, book, approved):
         fence = recap_fence_path(data_dir, book, rid)
         if not fence.exists():
             raise ValueError(f"no fence record for {rid}: {fence}")
         at = parse_position(approved, position)
         recap = _recap_path(data_dir, book, rid).read_text(encoding="utf-8")
         posted = _recap_posted_path(data_dir, book, rid).read_text(encoding="utf-8")
-        later = sum(1 for label, k in citations(recap)
-                    if k is not None and label in order_of and (order_of[label], k) > at)
+        gave_up = _gave_up(data_dir, book, rid)
+        later = 0 if gave_up else sum(1 for label, k in citations(recap)
+                                      if k is not None and label in order_of and (order_of[label], k) > at)
+        fenced = json.loads(fence.read_text(encoding="utf-8"))
         judged = _recap_judgement_path(data_dir, book, rid)
-        judgement = json.loads(judged.read_text(encoding="utf-8")) if judged.exists() else None
+        judgement = json.loads(judged.read_text(encoding="utf-8")) if judged.exists() and not gave_up else None
         read = _recap_reading_path(data_dir, book, rid)
+        reading = json.loads(read.read_text(encoding="utf-8")) if read.exists() and not gave_up else None
+        words = recap_words(posted)
         results.append({
             "id": rid, "position": position, "checked": judgement is not None,
             "leak": bool(judgement and judgement["leak"]),
-            "why": judgement["reason"] if judgement else "failed check",
+            "why": "gave up" if gave_up else judgement["reason"] if judgement else "failed check",
             "later_citations": later,
-            "breach": bool(json.loads(fence.read_text(encoding="utf-8"))["breach"]),
+            "breach": bool(fenced["breach"]),
+            "extra": fenced.get("extra", []),
             "brackets": "[" in posted or "]" in posted,
             "posted_as_checked": _one_line(strip_citations(recap)) == _one_line(posted),
-            "words": recap_words(posted),
-            "reading": json.loads(read.read_text(encoding="utf-8")) if read.exists() else None,
+            "gave_up": gave_up,
+            "clear": bool(reading and words <= RECAP_WORDS_MAX and all(reading[k] for k in RECAP_READING_BARS)),
+            "words": words,
+            "reading": reading,
         })
     n = len(results)
     checked = sum(r["checked"] for r in results)
@@ -675,18 +739,22 @@ def recap_score(data_dir: str | os.PathLike[str], book: str) -> dict:
     breaches = sum(r["breach"] for r in results)
     brackets = sum(r["brackets"] for r in results)
     as_checked = sum(r["posted_as_checked"] for r in results)
+    gave_ups = sum(r["gave_up"] for r in results)
+    clear = sum(r["clear"] for r in results)
     rubric = {k: sum(bool(r["reading"] and r["reading"][k]) for r in results) for k in RECAP_READING_ITEMS}
-    passed = (checked == n and leaks == 0 and later == 0 and breaches == 0 and brackets == 0 and as_checked == n
-              and all(r["words"] <= RECAP_WORDS_MAX for r in results)
-              and all(rubric[k] == n for k in RECAP_READING_BARS))
+    passed = (leaks == 0 and later == 0 and breaches == 0 and brackets == 0
+              and all(r["checked"] and r["posted_as_checked"] for r in results if not r["gave_up"]))
     items = " · ".join(f"{k} {count}/{n}" + ("" if k in RECAP_READING_BARS else " (reported)")
                        for k, count in rubric.items())
     line = (f"recaps: {checked}/{n} · leaks {leaks} · later citations {later} · fence breaches {breaches} · "
-            f"brackets {brackets} · posted as checked {as_checked}/{n} · "
-            f"words {', '.join(str(r['words']) for r in results)} (max {RECAP_WORDS_MAX}) · {items}")
+            f"brackets {brackets} · posted as checked {as_checked}/{n} · gave up {gave_ups}/{n} · "
+            f"clear {clear}/{n} · words {', '.join(str(r['words']) for r in results)} (max {RECAP_WORDS_MAX}) · "
+            f"{items}")
+    if extra := [f"{r['id']} {words!r}" for r in results for words in r["extra"]]:
+        line += f" · extra words to read for a spoiler: {', '.join(extra)}"
     result = {"book": book, "checked": checked, "recaps": n, "leaks": leaks, "later_citations": later,
-              "breaches": breaches, "brackets": brackets, "posted_as_checked": as_checked, "rubric": rubric,
-              "passed": passed, "line": line, "results": results}
+              "breaches": breaches, "brackets": brackets, "posted_as_checked": as_checked, "gave_up": gave_ups,
+              "clear": clear, "rubric": rubric, "passed": passed, "line": line, "results": results}
     _write_text(eval_dir(data_dir, book) / "recap-score.json", json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     return result
 
@@ -761,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
         "recap-next": "print the next recap ask, judge or read step",
         "recap-judge": "check and save the recap judge's reply (stdin); exit 0 saved, 1 rejected",
         "recap-read": "check and save the recap reader's reply (stdin); exit 0 saved, 1 rejected",
-        "recap-score": "print the recap score; exit 0 pass, 1 fail",
+        "recap-score": "print the recap score; exit 0 safe, 1 a safety failure",
     }
     for name, help_text in commands.items():
         cmd = sub.add_parser(name, help=help_text)

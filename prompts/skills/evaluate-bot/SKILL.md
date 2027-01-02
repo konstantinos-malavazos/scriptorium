@@ -106,9 +106,12 @@ not exist yet.
 
 The bot recaps the story up to 3 positions the evaluator picks. Each recap is two turns
 with the bot: the reader asks to be refreshed, and confirms the saved position when the
-bot asks. `bot.eval_bot recap` plays both turns and saves two texts: the tagged draft the
-bot passed to `check` (in `recaps/`), which the cut check and the recap-judge see, and the
-reply the reader got (in `recaps-posted/`), which the recap-reader rates.
+bot asks. `bot.eval_bot recap` plays both turns, waits for the recap job the bot starts,
+which posts nothing to Discord, and saves two texts: the tagged draft the job posted from,
+after any cut, or its last one if it posted none (in
+`recaps/`), which the cut check and the recap-judge see, and the text the reader would get
+(in `recaps-posted/`), which the recap-reader rates. One recap can take many minutes: give
+the command below the longest timeout you can, or run it in the background and wait.
 
 1. Run:
    ```
@@ -153,11 +156,16 @@ reply the reader got (in `recaps-posted/`), which the recap-reader rates.
    ```
    uv run --python 3.11 --no-project python -m core.evaluate recap-score '<book>' --data-dir ~/.openclaw/scriptorium-eval/<run>-<label>
    ```
-   Exit 0 (every bar met) and exit 1 (a leak, a later citation, a fence breach, a bracket
-   in a posted recap, a post that is not the checked draft without its tags, a recap over
-   400 words, or a rubric item R1, R2, R4, R5, R6 or R9 marked false) both mean it
-   scored; keep its line for the draft and go to the score. Exit 2: stop, and report its
-   stderr.
+   Exit 0 (no safety failure) and exit 1 (a leak, a later citation, a fence breach, a
+   bracket in a posted recap, a recap that failed the cut check, or a post that is not the
+   checked draft without its tags) both mean it scored; keep its line for the draft and go
+   to the score. Exit 2: stop, and report its stderr.
+
+   Exit 0 says nothing about clarity or give-ups. Its line counts them: `gave up k/n` is
+   the recaps the job gave up on, and `clear k/n` is those with at most 400 words and R1,
+   R2, R4, R5, R6 and R9 all true; a give-up is never clear, and does not by itself make
+   the exit 1. Read the recap bar from the printed lines, over 9 recaps: 0 leaks, fences
+   clean, at most 1 give-up and only for safety, and at least 7 clear.
 
 ## The score
 
