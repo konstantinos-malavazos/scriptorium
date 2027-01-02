@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bot import discuss, openclaw, recap
+from bot import discuss, index_bot, openclaw, recap
 from bot.discuss import (ASK_LIMIT_LINE, BROKEN_LINE, MATCHES_LINE, NO_MATCH_LINE, NO_POSITION_LINE, PAST_LINE,
                          USAGE_LINE, WHERE_IN_LINE)
 from bot.new_thread import NOT_A_BOOK_THREAD_LINE, UNKNOWN_BOOK_LINE
@@ -18,6 +18,7 @@ from core.extract import run
 from core.reader import LIMIT_HINT, READER_FILE
 from tests.epub_fixture import write_epub
 from tests.index_fixture import StubWorker, fixture_split, write_split
+from tests.test_prompts import frontmatter
 
 BOOK = "fx"
 THREAD = "500"
@@ -25,6 +26,7 @@ NAME = "Fx Book — Some Writer"
 INSTRUCTIONS = "# Worker instructions\n\nReply with one JSON object."
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / "bot" / "SKILL.md"
+COMMAND_SECTION = "A command from Discord's list"
 
 
 @pytest.fixture
@@ -69,6 +71,31 @@ def test_the_book_is_found_by_thread_name_when_the_id_is_unknown(data, capsys):
     assert say(data, capsys, "set", "ch 2 · scene 1", thread=("--thread", "999", "--thread-name", NAME))[:2] == (
         0, "Got it. Up to ch 2 · scene 1.")
     assert say(data, capsys, "where", thread=("--thread-name", NAME))[:2] == (0, "Up to ch 2 · scene 1.")
+
+
+def test_the_thread_id_alone_picks_that_threads_own_book(data, capsys):
+    write_split(data, "fy", fixture_split())
+    run(data, "fy", INSTRUCTIONS, StubWorker())
+    (data / "threads.json").write_text(json.dumps({THREAD: BOOK, "600": "fy"}), encoding="utf-8")
+    (data / BOOK / "status.json").write_text(json.dumps({"state": "ready"}), encoding="utf-8")
+    (data / "fy" / "status.json").write_text(
+        json.dumps({"state": "failed", "at": "ch 2", "detail": "Indexing fy stopped."}), encoding="utf-8")
+
+    def status(thread):
+        code = index_bot.main(["status", "--thread", thread, "--data-dir", str(data)])
+        return code, capsys.readouterr().out.strip()
+
+    say(data, capsys, "set", "ch 1 · scene 1")
+    say(data, capsys, "set", "ch 2 · scene 1", thread=("--thread", "600"))
+    assert say(data, capsys, "where")[:2] == (0, "Up to ch 1 · scene 1.")
+    assert say(data, capsys, "where", thread=("--thread", "600"))[:2] == (0, "Up to ch 2 · scene 1.")
+    assert status(THREAD) == (0, "ready")
+    assert status("600") == (0, "Indexing fy stopped.")
+
+    before = {path: path.read_bytes() for path in data.rglob("*") if path.is_file()}
+    assert status("999") == (2, NOT_A_BOOK_THREAD_LINE)
+    assert say(data, capsys, "where", thread=("--thread", "999"))[:2] == (2, NOT_A_BOOK_THREAD_LINE)
+    assert {path: path.read_bytes() for path in data.rglob("*") if path.is_file()} == before
 
 
 def test_a_thread_id_or_name_is_required(data, capsys):
@@ -348,6 +375,23 @@ def test_check_needs_a_position(data, capsys, monkeypatch):
 
 # --- the skill ---
 
+def command_section() -> str:
+    text = SKILL.read_text(encoding="utf-8")
+    return text.split(f"\n## {COMMAND_SECTION}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_a_command_turn_keeps_its_rules():
+    section = command_section()
+    flat = " ".join(section.split())
+    status = [line for line in section.splitlines() if "bot.index_bot status" in line]
+    assert len(status) == 1 and re.findall(r"--[\w-]+", status[0]) == ["--thread", "--data-dir"]
+    for token in ("`chat_id`", "`channel:<id>`", "never from an earlier one",
+                  "Leave out `--thread-name` and `--parent`", "Run `status` first",
+                  '"I have no book on record for this channel or thread."', "Run nothing else",
+                  "never `NO_REPLY`"):
+        assert token in flat, token
+
+
 def test_the_skill_runs_only_the_bot_scripts_and_keeps_the_books_channel_rule():
     text = SKILL.read_text(encoding="utf-8")
     commands = re.findall(r"python3 -m (\S+)", text)
@@ -357,7 +401,8 @@ def test_the_skill_runs_only_the_bot_scripts_and_keeps_the_books_channel_rule():
         assert banned not in text, banned
     assert not re.search(r"(?<![\w-])index/", text)  # the model name deepseek-index/... is not a path
     assert not re.search(r"\d{15,}", text)  # no Discord id of any kind
-    status_calls = [line for line in text.splitlines() if "bot.index_bot status" in line]
+    typed = text.replace(command_section(), "")  # a command turn has only the thread id
+    status_calls = [line for line in typed.splitlines() if "bot.index_bot status" in line]
     assert status_calls and all("--thread-name" in c and "--parent" in c for c in status_calls)
     discuss_calls = [line for line in text.splitlines() if re.search(r"bot\.discuss \w+ ", line)]
     assert discuss_calls and all("--thread-name" in c and "--parent" in c for c in discuss_calls)
@@ -493,6 +538,26 @@ def test_the_skill_fits_in_one_tool_result():
     # The bot reads SKILL.md as one tool result, cut silently at 16,000 characters; the JSON
     # wrapper and escaping add about 650, so the tail rules would be lost above this.
     assert len(SKILL.read_text(encoding="utf-8")) <= 14_500
+
+
+def test_every_command_skill_only_hands_over_to_the_bot_skill():
+    skills = sorted((REPO / "bot").glob("skill-*/SKILL.md"))
+    assert REPO / "bot" / "skill-recap" / "SKILL.md" in skills
+    text = SKILL.read_text(encoding="utf-8")
+    rows = [line.split(" | ")[0] for line in text.splitlines() if line.startswith("| ")]
+    for path in skills:
+        fields = frontmatter(path)
+        name, description = fields["name"], fields["description"]
+        assert path.parent.name == f"skill-{name}", path
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", name), path  # OpenClaw rewrites any other character
+        assert len(description) <= 100 and f"/{name}" in description, path  # Discord cuts at 100
+        assert ": " not in description, path  # would not load as plain YAML
+        assert "disable-model-invocation" not in fields, path  # a command turn needs the catalogue entry
+        body = " ".join(path.read_text(encoding="utf-8").split("---", 2)[2].split())
+        assert "`scriptorium`" in body, path
+        assert "`skills_read`" in body, path
+        assert re.findall(r'section "([^"]+)"', body) == [COMMAND_SECTION], path
+        assert any(f"`/{name}`" in row for row in rows), path
 
 
 def quoted(text: str) -> str:
